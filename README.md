@@ -1,9 +1,8 @@
 # LYL SpeedTest
 
-A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~45 KB.
+A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Package:** `com.luckysphere.speedtest`
 - **Version:** 1.3 (versionCode 4)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
@@ -15,15 +14,12 @@ A native Android speed test for mobile and Wi‑Fi networks. Built as a single-a
   - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
   - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
   - **Hotspot / tethering** — on Android 16 (API 36+) the app listens to the public `TetheringManager` callback, so an active Wi‑Fi hotspot, USB or Bluetooth tether is flagged as `HOTSPOT` with the upstream connection still shown (e.g. LTE + signal). On older Android versions the app still reports the underlying mobile/Wi‑Fi/Ethernet link.
-- **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F, with the added milliseconds shown.
+- **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
+- **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The result card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
-- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box, date/time of the test, data used, and server location.
+- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box with grade scale, date/time of the test, data used, and server location.
 - **Light on data** — short phases and hard byte caps (see below). A full test uses roughly 5–16 MB depending on link speed.
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
-
-| Idle | Testing | Result |
-|---|---|---|
-| ![Idle](docs/screenshots/1-idle.png) | ![Live](docs/screenshots/2-live.png) | ![Result](docs/screenshots/3-result.png) |
 
 ## How it measures
 
@@ -52,6 +48,28 @@ Server location is decided by Cloudflare's anycast routing (nearest edge to the 
 | F | ≥ 400 ms | Severe latency under load |
 
 A probe that hits the 1.2 s timeout is counted at the timeout value and marked with `≥`, so a saturated link that cannot answer still shows up as high loaded latency instead of disappearing from the average. If the idle baseline or all loaded probes fail, bufferbloat is shown as "Not graded" and the verdict still stands on the other metrics.
+
+### Signal quality bands
+
+RSRP on mobile data (dBm):
+
+| Band | Range |
+|---|---|
+| Excellent | ≥ −80 |
+| Good | −90 … −81 |
+| Fair | −100 … −91 |
+| Poor | −110 … −101 |
+| Very poor | ≤ −111 |
+
+Wi‑Fi RSSI (dBm):
+
+| Band | Range |
+|---|---|
+| Excellent | ≥ −50 |
+| Good | −60 … −51 |
+| Fair | −70 … −61 |
+| Poor | −80 … −71 |
+| Very poor | ≤ −81 |
 
 ### Verdict
 
@@ -106,12 +124,9 @@ The signing keystore (`lyl-speedtest.jks`) is generated on first build and is **
 
 ```powershell
 adb install -r .\LYL-SpeedTest.apk
-
-# optional: pre-grant the permissions used for signal stats (otherwise the app asks at first launch)
-adb shell pm grant com.luckysphere.speedtest android.permission.ACCESS_FINE_LOCATION
-adb shell pm grant com.luckysphere.speedtest android.permission.READ_PHONE_STATE
-adb shell am start -n com.luckysphere.speedtest/.MainActivity
 ```
+
+Then open **LYL SpeedTest** from the app drawer. On first launch the app asks for Location and Phone permissions; grant them to see cell signal details and the connected Wi‑Fi name.
 
 ## Permissions
 
@@ -128,15 +143,10 @@ If Location/Phone permissions are denied, the app still works; the signal chips 
 
 ```
 AndroidManifest.xml
-java/com/luckysphere/speedtest/
-  MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
-  GaugeView.java        animated Canvas speed dial
-  GraphView.java        live throughput chart
-  TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
-res/
-  drawable/ic_launcher_foreground.xml
-  mipmap-anydpi-v26/ic_launcher.xml
-  values/{strings,colors,themes}.xml
-build.ps1               aapt2 + javac + d8 + zipalign + apksigner build script
-docs/screenshots/       app screenshots
+MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
+GaugeView.java        animated Canvas speed dial
+GraphView.java        live throughput chart
+TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
+res/                  launcher icon and theme resources
+build.ps1             aapt2 + javac + d8 + zipalign + apksigner build script
 ```

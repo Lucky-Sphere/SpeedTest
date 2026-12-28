@@ -115,6 +115,11 @@ public class MainActivity extends Activity {
     TextView tvGraphCaption, tvDown, tvUp, tvPing, tvJitter;
     TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
     LinearLayout chipsRow, verdictBox, resCard;
+    // signal quality scale (connection card) and bufferbloat grade scale (result card)
+    LinearLayout signalBox;
+    TextView tvSignalCap, tvSignalVerdict;
+    final ScaleCell[] sigCells = new ScaleCell[5];
+    final ScaleCell[] bbCells = new ScaleCell[6];
     View topScrim;
     Button btnStart;
     ProgressBar progress;
@@ -174,6 +179,40 @@ public class MainActivity extends Activity {
     static class PhaseResult {
         double mbps;
         LoadedResult loaded;
+    }
+
+    /** One segment of a "worst → best" scale: short band name on top, min–max range below. */
+    static class ScaleCell {
+        LinearLayout root;
+        TextView top, bottom;
+    }
+
+    // ---------- signal quality bands (index 0 = worst … 4 = best) ----------
+    static final String[] SIG_NAMES = {"VERY POOR", "POOR", "FAIR", "GOOD", "EXCELLENT"};
+    static final int[] SIG_COLORS = {C_RED, C_ORANGE, C_AMBER, C_CYAN, C_GREEN};
+    static final String[] RSRP_RANGES = {"≤ −111", "−110…−101", "−100…−91", "−90…−81", "≥ −80"};
+    static final String[] RSSI_RANGES = {"≤ −81", "−80…−71", "−70…−61", "−60…−51", "≥ −50"};
+
+    // ---------- bufferbloat grade bands: added latency under load, in ms ----------
+    static final String[] BB_GRADES = {"A", "B", "C", "D", "E", "F"};
+    static final String[] BB_RANGES = {"<30", "30–59", "60–99", "100–199", "200–399", "≥400"};
+
+    /** RSRP (dBm) → quality index: 0 very poor … 4 excellent. */
+    static int rsrpQuality(int rsrp) {
+        if (rsrp >= -80) return 4;
+        if (rsrp >= -90) return 3;
+        if (rsrp >= -100) return 2;
+        if (rsrp >= -110) return 1;
+        return 0;
+    }
+
+    /** Wi‑Fi RSSI (dBm) → quality index: 0 very poor … 4 excellent. */
+    static int rssiQuality(int rssi) {
+        if (rssi >= -50) return 4;
+        if (rssi >= -60) return 3;
+        if (rssi >= -70) return 2;
+        if (rssi >= -80) return 1;
+        return 0;
     }
 
     // =====================================================================
@@ -314,6 +353,73 @@ public class MainActivity extends Activity {
         styleBadge(tv, label, color, sp, 10, 4);
     }
 
+    /** Builds one segment of a quality scale (name + range). */
+    private ScaleCell makeScaleCell(String top, String bottom, float topSp, float bottomSp) {
+        ScaleCell c = new ScaleCell();
+        c.root = new LinearLayout(this);
+        c.root.setOrientation(LinearLayout.VERTICAL);
+        c.root.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.root.setPadding(dp(2), dp(5), dp(2), dp(5));
+
+        c.top = text(top, topSp, C_MUTED, true);
+        c.top.setGravity(Gravity.CENTER);
+        c.top.setLetterSpacing(0.02f);
+        c.top.setSingleLine(true);
+        c.root.addView(c.top);
+
+        c.bottom = text(bottom, bottomSp, C_DIM, false);
+        c.bottom.setGravity(Gravity.CENTER);
+        c.bottom.setSingleLine(true);
+        c.root.addView(c.bottom);
+        return c;
+    }
+
+    /** Selected segment: tinted in its band colour with a matching outline. Others stay dim. */
+    private void styleScaleCell(ScaleCell c, boolean selected, int color) {
+        if (selected) {
+            GradientDrawable g = round(withAlpha(color, 0x33), 10f);
+            g.setStroke(dp(1.5f), withAlpha(color, 0xCC));
+            c.root.setBackground(g);
+            c.top.setTextColor(color);
+            c.bottom.setTextColor(C_TEXT);
+        } else {
+            c.root.setBackground(round(0x0FFFFFFF, 10f));
+            c.top.setTextColor(C_MUTED);
+            c.bottom.setTextColor(C_DIM);
+        }
+    }
+
+    /** Shows the 5-band signal quality scale with the current reading highlighted. */
+    private void showSignalScale(String caption, int quality, String[] ranges) {
+        signalBox.setVisibility(View.VISIBLE);
+        tvSignalCap.setText(caption);
+        for (int i = 0; i < sigCells.length; i++) {
+            sigCells[i].top.setText(SIG_NAMES[i]);
+            sigCells[i].bottom.setText(ranges[i]);
+            styleScaleCell(sigCells[i], i == quality, SIG_COLORS[i]);
+        }
+        if (quality >= 0 && quality < SIG_NAMES.length) {
+            tvSignalVerdict.setText(SIG_NAMES[quality]);
+            tvSignalVerdict.setTextColor(SIG_COLORS[quality]);
+        } else {
+            tvSignalVerdict.setText("");
+        }
+    }
+
+    private void hideSignalScale() {
+        if (signalBox != null) signalBox.setVisibility(View.GONE);
+    }
+
+    /** Highlights one bufferbloat grade on the A–F scale; empty grade clears the highlight. */
+    private void showBufferGrade(String grade) {
+        int idx = -1;
+        if (grade != null && grade.length() == 1) idx = "ABCDEF".indexOf(grade.charAt(0));
+        for (int i = 0; i < bbCells.length; i++) {
+            boolean on = i == idx;
+            styleScaleCell(bbCells[i], on, on ? gradeColor(grade) : C_MUTED);
+        }
+    }
+
     private void setVerdict(final String title, final String detail, final int color) {
         runOnUiThread(new Runnable() {
             @Override
@@ -397,6 +503,44 @@ public class MainActivity extends Activity {
         clp.topMargin = dp(8);
         chipsRow.setLayoutParams(clp);
         netCard.addView(chipsRow);
+
+        // signal quality scale: very poor → excellent, with dBm ranges and the current band lit
+        signalBox = new LinearLayout(this);
+        signalBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sblp.topMargin = dp(10);
+        signalBox.setLayoutParams(sblp);
+
+        LinearLayout sigHead = new LinearLayout(this);
+        sigHead.setOrientation(LinearLayout.HORIZONTAL);
+        sigHead.setGravity(Gravity.CENTER_VERTICAL);
+        tvSignalCap = text("SIGNAL STRENGTH", 8.8f, C_DIM, true);
+        tvSignalCap.setLetterSpacing(0.10f);
+        tvSignalCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sigHead.addView(tvSignalCap);
+        tvSignalVerdict = text("", 9.2f, C_MUTED, true);
+        tvSignalVerdict.setLetterSpacing(0.06f);
+        sigHead.addView(tvSignalVerdict);
+        signalBox.addView(sigHead);
+
+        LinearLayout sigRow = new LinearLayout(this);
+        sigRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = dp(5);
+        sigRow.setLayoutParams(srlp);
+        for (int i = 0; i < sigCells.length; i++) {
+            ScaleCell c = makeScaleCell("", "", 7.6f, 8.8f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(4);
+            c.root.setLayoutParams(lp);
+            sigCells[i] = c;
+            sigRow.addView(c.root);
+        }
+        signalBox.addView(sigRow);
+        signalBox.setVisibility(View.GONE);
+        netCard.addView(signalBox);
 
         tvNetSub = text(" ", 11.5f, C_MUTED, false);
         tvNetSub.setPadding(0, dp(6), 0, 0);
@@ -594,6 +738,55 @@ public class MainActivity extends Activity {
         bnlp.topMargin = dp(3);
         tvBBNote.setLayoutParams(bnlp);
         bbBox.addView(tvBBNote);
+
+        // grade scale: A (best) → F (worst) with the added-latency range of each grade
+        LinearLayout bbScaleHead = new LinearLayout(this);
+        bbScaleHead.setOrientation(LinearLayout.HORIZONTAL);
+        bbScaleHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bshlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bshlp.topMargin = dp(10);
+        bbScaleHead.setLayoutParams(bshlp);
+        TextView bbRangeCap = text("ADDED LATENCY UNDER LOAD", 8.8f, C_DIM, true);
+        bbRangeCap.setLetterSpacing(0.10f);
+        bbRangeCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bbScaleHead.addView(bbRangeCap);
+        TextView bbUnit = text("ms", 8.8f, C_DIM, false);
+        bbScaleHead.addView(bbUnit);
+        bbBox.addView(bbScaleHead);
+
+        LinearLayout bbRow = new LinearLayout(this);
+        bbRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bbrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bbrlp.topMargin = dp(5);
+        bbRow.setLayoutParams(bbrlp);
+        for (int i = 0; i < bbCells.length; i++) {
+            ScaleCell c = makeScaleCell(BB_GRADES[i], BB_RANGES[i], 14f, 8.4f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(4);
+            c.root.setLayoutParams(lp);
+            bbCells[i] = c;
+            bbRow.addView(c.root);
+        }
+        bbBox.addView(bbRow);
+
+        LinearLayout bbFoot = new LinearLayout(this);
+        bbFoot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bflp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bflp.topMargin = dp(4);
+        bbFoot.setLayoutParams(bflp);
+        TextView bbBest = text("BEST · low lag", 8.6f, 0xB334D399, true);
+        bbBest.setLetterSpacing(0.05f);
+        bbBest.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bbFoot.addView(bbBest);
+        TextView bbWorst = text("WORST · high lag", 8.6f, 0xB3F87171, true);
+        bbWorst.setLetterSpacing(0.05f);
+        bbWorst.setGravity(Gravity.END);
+        bbFoot.addView(bbWorst);
+        bbBox.addView(bbFoot);
+
         resCard.addView(bbBox);
 
         tvData = text("Data used   ↓ —   ↑ —", 12f, C_SOFT, false);
@@ -922,6 +1115,7 @@ public class MainActivity extends Activity {
         styleBadge(tvModePill, modeLabel, modeColor, 10.5f, 11, 5);
 
         chipsRow.removeAllViews();
+        hideSignalScale();
         String sub;
 
         if (ni.mode == MODE_MOBILE) {
@@ -937,6 +1131,12 @@ public class MainActivity extends Activity {
                 if (count == 0) chipsRow.addView(chip("Signal n/a"));
             } else {
                 chipsRow.addView(chip("Signal info unavailable"));
+            }
+            if (ni.hasSignal && !"-".equals(ni.rsrp)) {
+                try {
+                    int rsrp = Integer.parseInt(ni.rsrp);
+                    showSignalScale("SIGNAL STRENGTH · RSRP dBm", rsrpQuality(rsrp), RSRP_RANGES);
+                } catch (Throwable ignored) {}
             }
             StringBuilder sb = new StringBuilder();
             if (ni.hotspot && !ni.hotspotDesc.isEmpty()) {
@@ -957,6 +1157,12 @@ public class MainActivity extends Activity {
             if (!ni.wifiBand.isEmpty() && count < 3) { chipsRow.addView(chip(ni.wifiBand)); count++; }
             if (!ni.wifiLink.isEmpty() && count < 3) { chipsRow.addView(chip("Link " + ni.wifiLink + " Mbps")); count++; }
             if (count == 0) chipsRow.addView(chip("Wi-Fi connected"));
+            if (!ni.wifiRssi.isEmpty()) {
+                try {
+                    int rssi = Integer.parseInt(ni.wifiRssi);
+                    showSignalScale("SIGNAL STRENGTH · RSSI dBm", rssiQuality(rssi), RSSI_RANGES);
+                } catch (Throwable ignored) {}
+            }
             StringBuilder sb = new StringBuilder();
             if (ni.hotspot && !ni.hotspotDesc.isEmpty()) sb.append(ni.hotspotDesc).append(" on  ·  ");
             sb.append("Testing over Wi-Fi");
@@ -1028,6 +1234,7 @@ public class MainActivity extends Activity {
         tvBBLoaded.setText("Loaded latency   ↓ —   ↑ —");
         tvBBNote.setText("Measured during download and upload.");
         tvBBNote.setTextColor(C_MUTED);
+        showBufferGrade("");
         setVerdict("Testing…", "Measuring speed, latency, bufferbloat and loaded latency.", C_CYAN);
         graph.reset();
         tvGraphCaption.setText("WAITING");
@@ -1169,6 +1376,7 @@ public class MainActivity extends Activity {
                     tvBBLoaded.setText("Loaded latency   ↓ " + fmtLoaded(loadedDown, downR.loaded.timeouts)
                             + "   ↑ " + fmtLoaded(loadedUp, upR.loaded.timeouts));
                     tvBBNote.setText(fBbNote);
+                    showBufferGrade(fGrade);
 
                     // verdict banner with a soft entrance
                     verdictBox.setAlpha(0f);
@@ -1222,9 +1430,9 @@ public class MainActivity extends Activity {
     View.OnLayoutChangeListener resultScrollListener;
 
     /**
-     * Scrolls so the top of the result card (date + verdict) lands just below the status bar.
-     * The verdict/tiles text grows the card after the test, so wait for that layout pass;
-     * a short fallback timer covers the case where the card size happens not to change.
+     * Glides to the bottom of the page once the result card has re-laid out with the new
+     * verdict, tiles, bufferbloat scale, etc. The card grows during the layout pass, so keep
+     * re-targeting the bottom on every layout change for a short settling window.
      */
     private void scrollToResultAfterLayout() {
         if (resultScrollListener != null) {
@@ -1234,21 +1442,30 @@ public class MainActivity extends Activity {
         final Runnable doScroll = new Runnable() {
             @Override
             public void run() {
-                scroll.smoothScrollTo(0, Math.max(0, resCard.getTop() - dp(4)));
+                // any value past the content bottom is clamped to the maximum scroll
+                scroll.smoothScrollTo(0, resCard.getBottom() + dp(30));
             }
         };
         final View.OnLayoutChangeListener l = new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int left, int top, int right, int bottom,
                                        int oldLeft, int oldTop, int oldRight, int oldBottom) {
-                resCard.removeOnLayoutChangeListener(this);
-                if (resultScrollListener == this) resultScrollListener = null;
                 scroll.post(doScroll);
             }
         };
         resultScrollListener = l;
         resCard.addOnLayoutChangeListener(l);
-        scroll.postDelayed(doScroll, 160);
+        scroll.post(doScroll);
+        scroll.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (resultScrollListener == l) {
+                    resCard.removeOnLayoutChangeListener(l);
+                    resultScrollListener = null;
+                }
+                doScroll.run();
+            }
+        }, 450);
     }
 
     /** Smooth count-up for a stat tile. */
