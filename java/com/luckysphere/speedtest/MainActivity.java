@@ -1,16 +1,21 @@
 package com.luckysphere.speedtest;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.telephony.CellIdentityLte;
 import android.telephony.CellIdentityNr;
@@ -23,10 +28,13 @@ import android.telephony.CellSignalStrengthNr;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyManager;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -52,20 +60,32 @@ public class MainActivity extends Activity {
     // ---------- test endpoints (Cloudflare public speed endpoints) ----------
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.2";
+    static final String META = "https://speed.cloudflare.com/meta";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.3";
 
     // ---------- test profile: light, fast, data-efficient ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
-    static final float PROBE_WARMUP_MS = 250f;
     static final int DOWNLOAD_MS = 5000;                     // 5 s download phase
     static final int UPLOAD_MS = 5000;                       // 5 s upload phase
     static final int WARMUP_MS = 600;                        // excluded from the average
-    static final long DOWN_CAP_BYTES = 25L * 1024 * 1024;    // stop download early after 25 MB
+    static final long DOWN_WARMUP_MAX_BYTES = 6L * 1024 * 1024; // never let warm-up eat the cap
+    static final long DOWN_CAP_BYTES = 25L * 1024 * 1024;    // stop download early after 25 MB total
     static final long UP_CAP_BYTES = 8L * 1024 * 1024;       // stop upload early after 8 MB
     static final int DOWN_STREAMS = 4;
     static final int UP_MIN_CHUNK = 16384;                   // 16 KB
     static final int UP_START_CHUNK = 65536;                 // 64 KB
     static final int UP_MAX_CHUNK = 1048576;                 // 1 MB
+
+    // loaded-latency probes (tiny 1 KB requests fired during download & upload)
+    static final int LOADED_PROBE_TIMEOUT_MS = 1200;
+    static final int LOADED_PROBE_GAP_MS = 150;
+
+    // ---------- network modes ----------
+    static final int MODE_OFFLINE = 0;
+    static final int MODE_MOBILE = 1;
+    static final int MODE_WIFI = 2;
+    static final int MODE_ETHERNET = 3;
+    static final int MODE_OTHER = 4;
 
     // ---------- palette ----------
     static final int C_BG_TOP = 0xFF0B1226;
@@ -84,24 +104,76 @@ public class MainActivity extends Activity {
     static final int C_PINK = 0xFFF472B6;
     static final int C_AMBER = 0xFFFBBF24;
     static final int C_BLUE = 0xFF60A5FA;
+    static final int C_ORANGE = 0xFFFB923C;
+    static final int C_RED = 0xFFF87171;
 
     // ---------- UI ----------
+    ScrollView scroll;
     GaugeView gauge;
-    TextView tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
-    TextView tvDown, tvUp, tvPing, tvJitter;
-    LinearLayout chipsRow;
+    GraphView graph;
+    TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
+    TextView tvGraphCaption, tvDown, tvUp, tvPing, tvJitter;
+    TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
+    LinearLayout chipsRow, verdictBox, resCard;
+    View topScrim;
     Button btnStart;
     ProgressBar progress;
     volatile boolean testing = false;
+    final List<ValueAnimator> valueAnims = new ArrayList<>();
+
+    // ---------- live tethering state (from TetherMonitor on API 36+) ----------
+    TetherMonitor tetherMonitor;
+    volatile boolean tetherActive = false;
+    volatile String tetherDesc = "";
+    volatile String cfColo = "";
 
     static class NetInfo {
+        int mode = MODE_OFFLINE;
         String operator = "-";
         String simOperator = "-";
         String typeName = "-";
         boolean cellular = false;
+        boolean hotspot = false;
+        String hotspotDesc = "";
+        boolean metered = false;
         String rsrp = "-", rsrq = "-", snr = "-", band = "-", level = "-";
         boolean hasSignal = false;
-        String tech = "-";
+        String wifiSsid = "", wifiStd = "", wifiBand = "", wifiLink = "", wifiRssi = "";
+
+        String modeName() {
+            switch (mode) {
+                case MODE_MOBILE: return hotspot ? "Hotspot" : "Mobile data";
+                case MODE_WIFI: return hotspot ? "Hotspot" : "Wi-Fi";
+                case MODE_ETHERNET: return hotspot ? "Hotspot" : "Ethernet";
+                case MODE_OTHER: return "Other";
+                default: return "Offline";
+            }
+        }
+
+        boolean weakSignal() {
+            if (mode != MODE_MOBILE || "-".equals(rsrp)) return false;
+            try {
+                return Integer.parseInt(rsrp) <= -105;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+    }
+
+    static class Verdict {
+        final String title, detail;
+        final int color;
+
+        Verdict(String title, String detail, int color) {
+            this.title = title;
+            this.detail = detail;
+            this.color = color;
+        }
+    }
+
+    static class PhaseResult {
+        double mbps;
+        LoadedResult loaded;
     }
 
     // =====================================================================
@@ -117,7 +189,38 @@ public class MainActivity extends Activity {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
         }
         if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 7);
+
+        // Accurate hotspot / USB / Bluetooth tethering detection needs Android 16's
+        // public TetheringManager API. Isolated in TetherMonitor so older phones are unaffected.
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                tetherMonitor = new TetherMonitor(this, new TetherMonitor.Listener() {
+                    @Override
+                    public void onTetheringChanged(boolean active, String description) {
+                        tetherActive = active;
+                        tetherDesc = description == null ? "" : description;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshNetworkAsync();
+                            }
+                        });
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
         refreshNetworkAsync();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (tetherMonitor != null) tetherMonitor.stop();
+        super.onDestroy();
     }
 
     @Override
@@ -127,10 +230,14 @@ public class MainActivity extends Activity {
     }
 
     // =====================================================================
-    // UI
+    // UI helpers
     // =====================================================================
     private int dp(float v) {
         return Math.round(getResources().getDisplayMetrics().density * v);
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
 
     private GradientDrawable round(int color, float radiusDp) {
@@ -152,6 +259,14 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private GradientDrawable tintedBox(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(withAlpha(color, 0x1F));
+        g.setCornerRadius(dp(radiusDp));
+        g.setStroke(dp(1), withAlpha(color, 0x55));
+        return g;
+    }
+
     private TextView text(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -164,59 +279,95 @@ public class MainActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(18), dp(16), dp(18), dp(16));
-        c.setBackground(glass(C_CARD, 26f));
+        c.setPadding(dp(16), dp(13), dp(16), dp(13));
+        c.setBackground(glass(C_CARD, 24f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(14);
+        lp.bottomMargin = dp(12);
         c.setLayoutParams(lp);
         return c;
     }
 
     private TextView sectionLabel(String s, int color) {
-        TextView t = text(s, 11f, color, true);
+        TextView t = text(s, 10.5f, color, true);
         t.setLetterSpacing(0.16f);
         return t;
     }
 
-    private StateListDrawable startButtonBg() {
-        GradientDrawable normal = gradient(C_GREEN, C_CYAN, 50f);
-        GradientDrawable pressed = gradient(0xFF22C58B, 0xFF0EA5C4, 50f);
-        StateListDrawable sd = new StateListDrawable();
-        sd.addState(new int[]{android.R.attr.state_pressed}, pressed);
-        sd.addState(new int[]{}, normal);
-        return sd;
+    private RippleDrawable startButtonBg() {
+        GradientDrawable normal = gradient(C_GREEN, C_CYAN, 27f);
+        return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), normal, null);
     }
 
+    /** Styled rounded badge. */
+    private void styleBadge(TextView tv, String label, int color, float sp, int padH, int padV) {
+        tv.setText(label);
+        tv.setTextColor(color == C_MUTED ? C_SOFT : color);
+        tv.setTextSize(sp);
+        GradientDrawable g = round(withAlpha(color, 0x26), 50f);
+        g.setStroke(dp(1), withAlpha(color, 0x66));
+        tv.setBackground(g);
+        tv.setPadding(dp(padH), dp(padV), dp(padH), dp(padV));
+    }
+
+    private void stylePill(TextView tv, String label, int color, float sp) {
+        styleBadge(tv, label, color, sp, 10, 4);
+    }
+
+    private void setVerdict(final String title, final String detail, final int color) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                tvVerdictTitle.setText(title);
+                tvVerdictTitle.setTextColor(color == C_MUTED ? C_SOFT : color);
+                tvVerdictDetail.setText(detail);
+                verdictBox.setBackground(tintedBox(color, 18f));
+            }
+        });
+    }
+
+    private void graphCaption(final String text, final int color) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                tvGraphCaption.setText(text);
+                tvGraphCaption.setTextColor(color);
+            }
+        });
+    }
+
+    // =====================================================================
+    // Layout
+    // =====================================================================
     private void buildUi() {
-        ScrollView sv = new ScrollView(this);
+        scroll = new ScrollView(this);
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{C_BG_TOP, C_BG_BOTTOM});
-        sv.setBackground(bg);
-        sv.setClipToPadding(false);
-        sv.setFillViewport(true);
+        scroll.setBackground(bg);
+        scroll.setClipToPadding(false);
+        scroll.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(20), dp(18), dp(26));
+        root.setPadding(dp(16), dp(22), dp(16), dp(22));
 
-        // ---------- header ----------
+        // ---------- header: title + active mode pill ----------
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.bottomMargin = dp(16);
+        hlp.bottomMargin = dp(12);
         header.setLayoutParams(hlp);
 
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView title = text("LYL SpeedTest", 26f, C_TEXT, true);
-        titles.addView(title);
-        TextView sub = text("Mobile network speed test", 12.5f, C_MUTED, false);
-        sub.setPadding(0, dp(2), 0, 0);
-        titles.addView(sub);
-        header.addView(titles);
+        TextView title = text("LYL SpeedTest", 24f, C_TEXT, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        title.setLayoutParams(tlp);
+        header.addView(title);
+
+        tvModePill = text("CHECKING", 10.5f, C_MUTED, true);
+        tvModePill.setLetterSpacing(0.08f);
+        styleBadge(tvModePill, "CHECKING", C_MUTED, 10.5f, 11, 5);
+        header.addView(tvModePill);
         root.addView(header);
 
         // ---------- connection card ----------
@@ -226,19 +377,16 @@ public class MainActivity extends Activity {
         LinearLayout netRow = new LinearLayout(this);
         netRow.setOrientation(LinearLayout.HORIZONTAL);
         netRow.setGravity(Gravity.CENTER_VERTICAL);
-        netRow.setPadding(0, dp(8), 0, 0);
+        netRow.setPadding(0, dp(6), 0, 0);
 
-        tvNetTitle = text("Reading network…", 18f, C_TEXT, true);
+        tvNetTitle = text("Reading network…", 17.5f, C_TEXT, true);
         LinearLayout.LayoutParams ntlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tvNetTitle.setLayoutParams(ntlp);
         netRow.addView(tvNetTitle);
 
-        tvTypePill = text("—", 11.5f, C_GREEN, true);
-        tvTypePill.setLetterSpacing(0.06f);
-        GradientDrawable pill = round(0x2234D399, 50f);
-        pill.setStroke(dp(1), 0x4D34D399);
-        tvTypePill.setBackground(pill);
-        tvTypePill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tvTypePill = text("—", 11f, C_GREEN, true);
+        tvTypePill.setLetterSpacing(0.04f);
+        stylePill(tvTypePill, "—", C_GREEN, 11f);
         netRow.addView(tvTypePill);
         netCard.addView(netRow);
 
@@ -246,56 +394,85 @@ public class MainActivity extends Activity {
         chipsRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = dp(10);
+        clp.topMargin = dp(8);
         chipsRow.setLayoutParams(clp);
         netCard.addView(chipsRow);
 
-        tvNetSub = text(" ", 12f, C_MUTED, false);
-        tvNetSub.setPadding(0, dp(9), 0, 0);
+        tvNetSub = text(" ", 11.5f, C_MUTED, false);
+        tvNetSub.setPadding(0, dp(6), 0, 0);
         netCard.addView(tvNetSub);
         root.addView(netCard);
 
-        // ---------- hero gauge card ----------
+        // ---------- hero card: gauge, status, live graph ----------
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
-        hero.setPadding(dp(12), dp(8), dp(12), dp(14));
+        hero.setPadding(dp(10), dp(4), dp(10), dp(8));
         GradientDrawable heroBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF141F38, 0xFF0F182B});
         heroBg.setCornerRadius(dp(28));
         heroBg.setStroke(dp(1), 0x26FFFFFF);
         hero.setBackground(heroBg);
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.bottomMargin = dp(14);
+        heroLp.bottomMargin = dp(12);
         hero.setLayoutParams(heroLp);
 
         gauge = new GaugeView(this);
-        gauge.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(248)));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(212));
+        gauge.setLayoutParams(glp);
         gauge.setData(-1f, "READY", C_GREEN, C_CYAN);
         hero.addView(gauge);
 
-        tvStatus = text("Tap START TEST", 13f, C_MUTED, false);
+        tvStatus = text("Tap START TEST", 12.5f, C_MUTED, false);
         tvStatus.setGravity(Gravity.CENTER);
         hero.addView(tvStatus);
+
+        LinearLayout graphHead = new LinearLayout(this);
+        graphHead.setOrientation(LinearLayout.HORIZONTAL);
+        graphHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ghlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ghlp.topMargin = dp(6);
+        ghlp.leftMargin = dp(8);
+        ghlp.rightMargin = dp(8);
+        graphHead.setLayoutParams(ghlp);
+
+        TextView cap = text("LIVE THROUGHPUT", 9.5f, C_MUTED, true);
+        cap.setLetterSpacing(0.14f);
+        cap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        graphHead.addView(cap);
+
+        tvGraphCaption = text("IDLE", 9.5f, C_DIM, true);
+        tvGraphCaption.setLetterSpacing(0.08f);
+        graphHead.addView(tvGraphCaption);
+        hero.addView(graphHead);
+
+        graph = new GraphView(this);
+        graph.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
+        hero.addView(graph);
+
         root.addView(hero);
 
-        // ---------- start button ----------
+        // ---------- start button + progress ----------
         btnStart = new Button(this);
         btnStart.setText("START TEST");
         btnStart.setAllCaps(false);
-        btnStart.setTextSize(17f);
+        btnStart.setTextSize(16.5f);
         btnStart.setTextColor(0xFF04170F);
         btnStart.setTypeface(Typeface.DEFAULT_BOLD);
         btnStart.setBackground(startButtonBg());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
-        blp.bottomMargin = dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        blp.bottomMargin = dp(6);
         btnStart.setLayoutParams(blp);
         btnStart.setStateListAnimator(null);
         btnStart.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (testing) return;
+                v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
                 startTest();
             }
         });
@@ -306,33 +483,58 @@ public class MainActivity extends Activity {
         progress.setIndeterminateTintList(ColorStateList.valueOf(C_GREEN));
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
-        plp.bottomMargin = dp(10);
+        plp.bottomMargin = dp(8);
         progress.setLayoutParams(plp);
         progress.setVisibility(View.INVISIBLE);
         root.addView(progress);
 
         // ---------- result card ----------
-        LinearLayout resCard = card();
+        resCard = card();
+        resCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+
         LinearLayout resHead = new LinearLayout(this);
         resHead.setOrientation(LinearLayout.HORIZONTAL);
         resHead.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rhlp.bottomMargin = dp(12);
+        rhlp.bottomMargin = dp(10);
         resHead.setLayoutParams(rhlp);
 
         TextView resLabel = sectionLabel("RESULT", C_GREEN);
         resLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         resHead.addView(resLabel);
 
-        tvDate = text("Not tested yet", 12f, C_MUTED, false);
+        tvDate = text("Not tested yet", 11.5f, C_MUTED, false);
         tvDate.setGravity(Gravity.END);
         resHead.addView(tvDate);
         resCard.addView(resHead);
 
+        // verdict banner
+        verdictBox = new LinearLayout(this);
+        verdictBox.setOrientation(LinearLayout.VERTICAL);
+        verdictBox.setPadding(dp(13), dp(11), dp(13), dp(12));
+        verdictBox.setBackground(tintedBox(C_MUTED, 18f));
+
+        tvVerdictTitle = text("Not tested yet", 14.5f, C_SOFT, true);
+        verdictBox.addView(tvVerdictTitle);
+
+        tvVerdictDetail = text("Run a test to get a verdict for browsing, video, calls and gaming.", 11.8f, C_SOFT, false);
+        tvVerdictDetail.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams vdlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vdlp.topMargin = dp(4);
+        tvVerdictDetail.setLayoutParams(vdlp);
+        verdictBox.addView(tvVerdictDetail);
+        resCard.addView(verdictBox);
+
+        // 2x2 stat tiles
         TextView[] h = new TextView[1];
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r1lp.topMargin = dp(10);
+        row1.setLayoutParams(r1lp);
         row1.addView(tile("DOWNLOAD", "Mbps", C_GREEN, h, false));
         tvDown = h[0];
         row1.addView(tile("UPLOAD", "Mbps", C_PURPLE, h, true));
@@ -341,42 +543,110 @@ public class MainActivity extends Activity {
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, dp(10), 0, 0);
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2lp.topMargin = dp(8);
+        row2.setLayoutParams(r2lp);
         row2.addView(tile("PING", "ms", C_BLUE, h, false));
         tvPing = h[0];
         row2.addView(tile("JITTER", "ms", C_AMBER, h, true));
         tvJitter = h[0];
         resCard.addView(row2);
 
-        tvData = text("Data used   ↓ —   ↑ —", 12.5f, C_SOFT, false);
-        tvData.setPadding(0, dp(14), 0, 0);
+        // bufferbloat row
+        LinearLayout bbBox = new LinearLayout(this);
+        bbBox.setOrientation(LinearLayout.VERTICAL);
+        bbBox.setPadding(dp(13), dp(11), dp(13), dp(11));
+        bbBox.setBackground(glass(C_TILE, 18f));
+        LinearLayout.LayoutParams bblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bblp.topMargin = dp(8);
+        bbBox.setLayoutParams(bblp);
+
+        LinearLayout bbHead = new LinearLayout(this);
+        bbHead.setOrientation(LinearLayout.HORIZONTAL);
+        bbHead.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dotLp.rightMargin = dp(6);
+        dot.setLayoutParams(dotLp);
+        dot.setBackground(round(C_AMBER, 50f));
+        bbHead.addView(dot);
+        TextView bbCap = text("BUFFERBLOAT", 10.5f, C_AMBER, true);
+        bbCap.setLetterSpacing(0.12f);
+        bbCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bbHead.addView(bbCap);
+        tvBBGrade = text("—", 10.5f, C_SOFT, true);
+        styleBadge(tvBBGrade, "NOT GRADED", C_MUTED, 10.5f, 9, 3);
+        bbHead.addView(tvBBGrade);
+        bbBox.addView(bbHead);
+
+        tvBBLoaded = text("Loaded latency   ↓ —   ↑ —", 11.8f, C_SOFT, false);
+        LinearLayout.LayoutParams bllp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bllp.topMargin = dp(7);
+        tvBBLoaded.setLayoutParams(bllp);
+        bbBox.addView(tvBBLoaded);
+
+        tvBBNote = text("Measured during download and upload.", 11.3f, C_MUTED, false);
+        LinearLayout.LayoutParams bnlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bnlp.topMargin = dp(3);
+        tvBBNote.setLayoutParams(bnlp);
+        bbBox.addView(tvBBNote);
+        resCard.addView(bbBox);
+
+        tvData = text("Data used   ↓ —   ↑ —", 12f, C_SOFT, false);
+        tvData.setPadding(0, dp(11), 0, 0);
         resCard.addView(tvData);
 
-        tvServer = text("Server   speed.cloudflare.com", 11.5f, C_DIM, false);
-        tvServer.setPadding(0, dp(4), 0, 0);
+        tvServer = text("Server   speed.cloudflare.com", 11.3f, C_DIM, false);
+        tvServer.setPadding(0, dp(3), 0, 0);
         resCard.addView(tvServer);
         root.addView(resCard);
 
-        sv.addView(root);
-        sv.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+        scroll.addView(root);
+
+        // A top fade sits over the scrolling content so nothing collides with the status bar.
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(C_BG_TOP);
+        frame.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        topScrim = new View(this);
+        topScrim.setClickable(false);
+        topScrim.setFocusable(false);
+        GradientDrawable scrimBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{C_BG_TOP, C_BG_TOP, 0x000B1226});
+        topScrim.setBackground(scrimBg);
+        frame.addView(topScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.TOP));
+
+        scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
                 v.setPadding(0, bars.top, 0, bars.bottom);
+                ViewGroup.LayoutParams lp = topScrim.getLayoutParams();
+                int h = bars.top + dp(16);
+                if (lp.height != h) {
+                    lp.height = h;
+                    topScrim.setLayoutParams(lp);
+                }
                 return WindowInsets.CONSUMED;
             }
         });
-        setContentView(sv);
+        setContentView(frame);
     }
 
     /** modern stat tile; writes its value TextView into holder[0] */
     private LinearLayout tile(String caption, String unit, int accent, TextView[] holder, boolean second) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setPadding(dp(14), dp(12), dp(14), dp(12));
+        cell.setPadding(dp(12), dp(10), dp(12), dp(10));
         cell.setBackground(glass(C_TILE, 18f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        if (second) lp.leftMargin = dp(10);
+        if (second) lp.leftMargin = dp(8);
         cell.setLayoutParams(lp);
 
         LinearLayout capRow = new LinearLayout(this);
@@ -388,7 +658,7 @@ public class MainActivity extends Activity {
         dot.setLayoutParams(dotLp);
         dot.setBackground(round(accent, 50f));
         capRow.addView(dot);
-        TextView cap = text(caption, 10.5f, accent, true);
+        TextView cap = text(caption, 10f, accent, true);
         cap.setLetterSpacing(0.12f);
         capRow.addView(cap);
         cell.addView(capRow);
@@ -398,12 +668,12 @@ public class MainActivity extends Activity {
         valRow.setBaselineAligned(true);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vlp.topMargin = dp(8);
+        vlp.topMargin = dp(5);
         valRow.setLayoutParams(vlp);
 
-        TextView value = text("—", 29f, C_TEXT, true);
+        TextView value = text("—", 27f, C_TEXT, true);
         valRow.addView(value);
-        TextView u = text(unit, 11.5f, C_MUTED, false);
+        TextView u = text(unit, 11f, C_MUTED, false);
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ulp.leftMargin = dp(4);
@@ -443,9 +713,38 @@ public class MainActivity extends Activity {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             Network active = cm.getActiveNetwork();
             NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
-            ni.cellular = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+            if (caps != null) {
+                ni.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    ni.mode = MODE_MOBILE;
+                    ni.cellular = true;
+                } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    ni.mode = MODE_WIFI;
+                } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)) {
+                    ni.mode = MODE_ETHERNET;
+                } else {
+                    ni.mode = MODE_OTHER;
+                    ni.typeName = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "VPN" : "OTHER";
+                }
+            }
         } catch (Throwable ignored) {}
 
+        ni.hotspot = tetherActive;
+        ni.hotspotDesc = tetherDesc;
+
+        if (ni.mode == MODE_WIFI) {
+            collectWifi(ni);
+            ni.typeName = ni.wifiStd.isEmpty() ? "WI-FI" : ni.wifiStd.toUpperCase(Locale.US);
+            return ni;
+        }
+        if (ni.mode == MODE_ETHERNET) {
+            ni.typeName = "ETHERNET";
+            return ni;
+        }
+        if (ni.mode != MODE_MOBILE) return ni;
+
+        // ---- cellular (mobile data / hotspot upstream) ----
         TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
         if (tm == null) return ni;
 
@@ -513,8 +812,47 @@ public class MainActivity extends Activity {
         return ni;
     }
 
+    @SuppressWarnings("deprecation")
+    private void collectWifi(NetInfo ni) {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            WifiInfo wi = wm.getConnectionInfo();
+            if (wi == null) return;
+
+            String ssid = wi.getSSID();
+            if (ssid != null) {
+                ssid = ssid.trim();
+                if (ssid.length() >= 2 && ssid.startsWith("\"") && ssid.endsWith("\"")) {
+                    ssid = ssid.substring(1, ssid.length() - 1);
+                }
+                if (!ssid.isEmpty() && !ssid.equals("<unknown ssid>") && !ssid.equals("0x")) {
+                    ni.wifiSsid = ssid;
+                }
+            }
+
+            int rssi = wi.getRssi();
+            if (rssi > -120 && rssi < 0) ni.wifiRssi = String.valueOf(rssi);
+
+            int freq = wi.getFrequency();
+            if (freq >= 2400 && freq < 2500) ni.wifiBand = "2.4 GHz";
+            else if (freq >= 4900 && freq < 5900) ni.wifiBand = "5 GHz";
+            else if (freq >= 5925 && freq <= 7125) ni.wifiBand = "6 GHz";
+
+            int link = wi.getLinkSpeed();
+            if (link > 0) ni.wifiLink = String.valueOf(link);
+
+            switch (wi.getWifiStandard()) {
+                case ScanResult.WIFI_STANDARD_11N: ni.wifiStd = "Wi-Fi 4"; break;
+                case ScanResult.WIFI_STANDARD_11AC: ni.wifiStd = "Wi-Fi 5"; break;
+                case ScanResult.WIFI_STANDARD_11AX: ni.wifiStd = "Wi-Fi 6"; break;
+                case ScanResult.WIFI_STANDARD_11BE: ni.wifiStd = "Wi-Fi 7"; break;
+                default: ni.wifiStd = "Wi-Fi"; break;
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void applyLte(NetInfo ni, int rsrp, int rsrq, int snr, int level) {
-        ni.tech = "LTE";
         boolean any = false;
         if (validRsrp(rsrp)) { ni.rsrp = String.valueOf(rsrp); any = true; }
         if (validRsrq(rsrq)) { ni.rsrq = String.valueOf(rsrq); any = true; }
@@ -524,7 +862,6 @@ public class MainActivity extends Activity {
     }
 
     private void applyNr(NetInfo ni, int rsrp, int rsrq, int sinr, int level) {
-        ni.tech = "NR";
         boolean any = false;
         if (validRsrp(rsrp)) { ni.rsrp = String.valueOf(rsrp); any = true; }
         if (validRsrq(rsrq)) { ni.rsrq = String.valueOf(rsrq); any = true; }
@@ -543,14 +880,14 @@ public class MainActivity extends Activity {
     }
 
     private TextView chip(String label) {
-        TextView t = text(label, 11.5f, C_SOFT, true);
+        TextView t = text(label, 11f, C_SOFT, true);
         GradientDrawable g = round(C_CHIP, 50f);
         g.setStroke(dp(1), 0x14FFFFFF);
         t.setBackground(g);
-        t.setPadding(dp(10), dp(5), dp(10), dp(5));
+        t.setPadding(dp(9), dp(4), dp(9), dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(8);
+        lp.rightMargin = dp(7);
         t.setLayoutParams(lp);
         return t;
     }
@@ -571,29 +908,78 @@ public class MainActivity extends Activity {
     }
 
     private void showNet(NetInfo ni) {
-        tvNetTitle.setText(ni.operator);
-        tvTypePill.setText(ni.typeName);
+        // ---- header mode pill ----
+        int modeColor;
+        switch (ni.mode) {
+            case MODE_MOBILE: modeColor = ni.hotspot ? C_AMBER : C_GREEN; break;
+            case MODE_WIFI: modeColor = ni.hotspot ? C_AMBER : C_CYAN; break;
+            case MODE_ETHERNET: modeColor = ni.hotspot ? C_AMBER : C_PURPLE; break;
+            case MODE_OTHER: modeColor = C_PURPLE; break;
+            default: modeColor = C_MUTED; break;
+        }
+        String modeLabel = ni.modeName().toUpperCase(Locale.US);
+        if (ni.mode == MODE_OTHER && !"OTHER".equals(ni.typeName)) modeLabel = ni.typeName;
+        styleBadge(tvModePill, modeLabel, modeColor, 10.5f, 11, 5);
 
         chipsRow.removeAllViews();
-        if (ni.hasSignal) {
-            int count = 0;
-            boolean snrShown = false;
-            if (!"-".equals(ni.rsrp)) { chipsRow.addView(chip("RSRP " + ni.rsrp + " dBm")); count++; }
-            if (!"-".equals(ni.rsrq) && count < 3) { chipsRow.addView(chip("RSRQ " + ni.rsrq + " dB")); count++; }
-            if (!"-".equals(ni.snr) && count < 3) { chipsRow.addView(chip("SNR " + ni.snr + " dB")); count++; snrShown = true; }
-            if (!snrShown && !"-".equals(ni.band) && count < 3) { chipsRow.addView(chip("Band " + ni.band)); count++; }
-            if (count == 0) chipsRow.addView(chip("Signal n/a"));
-        } else {
-            chipsRow.addView(chip("Signal info unavailable"));
-        }
+        String sub;
 
-        StringBuilder sub = new StringBuilder();
-        if (ni.hasSignal) {
-            if (!"-".equals(ni.band)) sub.append("Band ").append(ni.band).append("  ·  ");
-            if (!"-".equals(ni.level)) sub.append(ni.level).append(" bars  ·  ");
+        if (ni.mode == MODE_MOBILE) {
+            tvNetTitle.setText(ni.operator);
+            stylePill(tvTypePill, ni.typeName, C_GREEN, 11f);
+            if (ni.hasSignal) {
+                int count = 0;
+                boolean snrShown = false;
+                if (!"-".equals(ni.rsrp)) { chipsRow.addView(chip("RSRP " + ni.rsrp + " dBm")); count++; }
+                if (!"-".equals(ni.rsrq) && count < 3) { chipsRow.addView(chip("RSRQ " + ni.rsrq + " dB")); count++; }
+                if (!"-".equals(ni.snr) && count < 3) { chipsRow.addView(chip("SNR " + ni.snr + " dB")); count++; snrShown = true; }
+                if (!snrShown && !"-".equals(ni.band) && count < 3) { chipsRow.addView(chip("Band " + ni.band)); count++; }
+                if (count == 0) chipsRow.addView(chip("Signal n/a"));
+            } else {
+                chipsRow.addView(chip("Signal info unavailable"));
+            }
+            StringBuilder sb = new StringBuilder();
+            if (ni.hotspot && !ni.hotspotDesc.isEmpty()) {
+                sb.append(ni.hotspotDesc).append(" on  ·  ");
+                if (!"-".equals(ni.band)) sb.append("Band ").append(ni.band).append("  ·  ");
+                sb.append("SIM ").append(ni.simOperator);
+            } else {
+                if (!"-".equals(ni.band)) sb.append("Band ").append(ni.band).append("  ·  ");
+                if (!"-".equals(ni.level)) sb.append(ni.level).append(" bars  ·  ");
+                sb.append("SIM ").append(ni.simOperator);
+            }
+            sub = sb.toString();
+        } else if (ni.mode == MODE_WIFI) {
+            tvNetTitle.setText(ni.wifiSsid.isEmpty() ? "Wi-Fi network" : ni.wifiSsid);
+            stylePill(tvTypePill, ni.wifiStd.isEmpty() ? "WI-FI" : ni.wifiStd.toUpperCase(Locale.US), C_CYAN, 11f);
+            int count = 0;
+            if (!ni.wifiRssi.isEmpty()) { chipsRow.addView(chip(ni.wifiRssi + " dBm")); count++; }
+            if (!ni.wifiBand.isEmpty() && count < 3) { chipsRow.addView(chip(ni.wifiBand)); count++; }
+            if (!ni.wifiLink.isEmpty() && count < 3) { chipsRow.addView(chip("Link " + ni.wifiLink + " Mbps")); count++; }
+            if (count == 0) chipsRow.addView(chip("Wi-Fi connected"));
+            StringBuilder sb = new StringBuilder();
+            if (ni.hotspot && !ni.hotspotDesc.isEmpty()) sb.append(ni.hotspotDesc).append(" on  ·  ");
+            sb.append("Testing over Wi-Fi");
+            if (ni.metered) sb.append("  ·  metered");
+            sub = sb.toString();
+        } else if (ni.mode == MODE_ETHERNET) {
+            tvNetTitle.setText("Ethernet");
+            stylePill(tvTypePill, "ETHERNET", C_PURPLE, 11f);
+            chipsRow.addView(chip("Wired network"));
+            sub = (ni.hotspot && !ni.hotspotDesc.isEmpty() ? ni.hotspotDesc + " on  ·  " : "") + "Testing over wired connection";
+        } else if (ni.mode == MODE_OTHER) {
+            boolean vpn = "VPN".equals(ni.typeName);
+            tvNetTitle.setText(vpn ? "VPN" : "Connected");
+            stylePill(tvTypePill, ni.typeName, C_PURPLE, 11f);
+            chipsRow.addView(chip(vpn ? "Active network is VPN" : "Active network"));
+            sub = "Testing over " + (vpn ? "VPN" : "active network");
+        } else {
+            tvNetTitle.setText("No connection");
+            stylePill(tvTypePill, "OFFLINE", C_MUTED, 11f);
+            chipsRow.addView(chip("Turn on Wi-Fi or mobile data"));
+            sub = "Connect to a network to run the test";
         }
-        sub.append("SIM ").append(ni.simOperator).append(ni.cellular ? "  ·  mobile data" : "  ·  not on mobile data");
-        tvNetSub.setText(sub.toString());
+        tvNetSub.setText(sub);
     }
 
     // =====================================================================
@@ -625,16 +1011,37 @@ public class MainActivity extends Activity {
         if (testing) return;
         testing = true;
         btnStart.setEnabled(false);
-        btnStart.setAlpha(0.55f);
+        btnStart.setAlpha(0.6f);
         btnStart.setText("TESTING…");
         progress.setVisibility(View.VISIBLE);
+        for (ValueAnimator a : valueAnims) a.cancel();
+        valueAnims.clear();
         tvDown.setText("—");
         tvUp.setText("—");
         tvPing.setText("—");
         tvJitter.setText("—");
+        tvDate.setText("Testing…");
         tvData.setText("Data used   ↓ —   ↑ —");
         tvServer.setText("Server   speed.cloudflare.com");
         tvStatus.setText("Starting…");
+        styleBadge(tvBBGrade, "NOT GRADED", C_MUTED, 10.5f, 9, 3);
+        tvBBLoaded.setText("Loaded latency   ↓ —   ↑ —");
+        tvBBNote.setText("Measured during download and upload.");
+        tvBBNote.setTextColor(C_MUTED);
+        setVerdict("Testing…", "Measuring speed, latency, bufferbloat and loaded latency.", C_CYAN);
+        graph.reset();
+        tvGraphCaption.setText("WAITING");
+        tvGraphCaption.setTextColor(C_DIM);
+        gauge.setData(-1f, "PING", C_BLUE, C_CYAN);
+        gauge.setActive(true);
+        cfColo = "";
+        // bring the live gauge and graph back into view when retesting from the result card
+        scroll.post(new Runnable() {
+            @Override
+            public void run() {
+                scroll.smoothScrollTo(0, 0);
+            }
+        });
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -644,79 +1051,348 @@ public class MainActivity extends Activity {
     }
 
     private void runTest() {
-        final NetInfo ni = collectNetInfo();
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                showNet(ni);
-            }
-        });
-
-        // --- server location meta (best effort, tiny JSON) ---
-        String colo = "", city = "";
         try {
-            String meta = httpGetString("https://speed.cloudflare.com/meta", 4000);
-            if (meta != null) {
-                Matcher m = Pattern.compile("\"colo\"\\s*:\\s*\"([^\"]+)\"").matcher(meta);
-                if (m.find()) colo = m.group(1);
-                m = Pattern.compile("\"city\"\\s*:\\s*\"([^\"]+)\"").matcher(meta);
-                if (m.find()) city = m.group(1);
+            final NetInfo ni = collectNetInfo();
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    showNet(ni);
+                }
+            });
+
+            // server location metadata in the background (best effort; no delay to the test)
+            final String[] metaOut = {"", ""};
+            Thread metaThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String meta = httpGetString(META, 3500);
+                        if (meta != null) {
+                            Matcher m = Pattern.compile("\"colo\"\\s*:\\s*\"([^\"]+)\"").matcher(meta);
+                            if (m.find()) metaOut[0] = m.group(1);
+                            m = Pattern.compile("\"city\"\\s*:\\s*\"([^\"]+)\"").matcher(meta);
+                            if (m.find()) metaOut[1] = m.group(1);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            metaThread.setDaemon(true);
+            metaThread.start();
+
+            // --- 1) latency ---
+            status("Measuring latency…");
+            gaugeFromThread(-1f, "PING", C_BLUE, C_CYAN);
+            graphCaption("LATENCY CHECK", C_BLUE);
+            double[] ping = pingTest();
+            final double pingAvg = ping == null ? Double.NaN : ping[0];
+            final double jitter = ping == null ? Double.NaN : ping[1];
+
+            // --- 2) download ---
+            status("Testing download…");
+            gaugeFromThread(-1f, "DOWNLOAD", C_GREEN, C_CYAN);
+            graphCaption("DOWNLOAD · LIVE", C_GREEN);
+            Counter dc = new Counter();
+            PhaseResult downR = downloadTest(dc);
+
+            // --- 3) upload ---
+            status("Testing upload…");
+            gaugeFromThread(-1f, "UPLOAD", C_PURPLE, C_PINK);
+            graphCaption("UPLOAD · LIVE", C_PURPLE);
+            Counter uc = new Counter();
+            PhaseResult upR = uploadTest(uc);
+            graph.finish();
+            graphCaption("TEST COMPLETE", C_MUTED);
+            status("Finishing…");
+
+            // --- results ---
+            final double down = downR.mbps, up = upR.mbps;
+            final long totalDownBytes = dc.bytes.get() + downR.loaded.bytes + upR.loaded.bytes
+                    + (long) (PING_SAMPLES + 1) * 1024L;
+            final double downMB = totalDownBytes / 1048576.0;
+            final double upMB = uc.bytes.get() / 1048576.0;
+
+            final double loadedDown = downR.loaded.avgMs;
+            final double loadedUp = upR.loaded.avgMs;
+            double added = Double.NaN;
+            String grade = "";
+            String bbNote = "";
+            int bbTimeouts = 0;
+            if (!Double.isNaN(pingAvg) && (!Double.isNaN(loadedDown) || !Double.isNaN(loadedUp))) {
+                double worstLoaded = Math.max(Double.isNaN(loadedDown) ? 0 : loadedDown,
+                        Double.isNaN(loadedUp) ? 0 : loadedUp);
+                added = Math.max(0.0, worstLoaded - pingAvg);
+                grade = bufferGrade(added);
+                bbTimeouts = (loadedDown >= loadedUp ? downR.loaded.timeouts : upR.loaded.timeouts);
+                bbNote = gradeDesc(grade) + " · +" + fmtMs(added) + " ms above idle";
+            } else if (Double.isNaN(pingAvg)) {
+                bbNote = "Latency baseline unavailable — not graded.";
+            } else {
+                bbNote = "Loaded probes failed — not graded.";
             }
-        } catch (Throwable ignored) {}
+            final String fGrade = grade, fBbNote = bbNote;
+            final double fAdded = added;
+            final int fBbTimeouts = bbTimeouts;
 
-        // --- 1) latency ---
-        status("Measuring latency…");
-        gaugeFromThread(-1f, "PING", C_BLUE, C_CYAN);
-        double[] ping = pingTest();
-        final double pingAvg = ping == null ? Double.NaN : ping[0];
-        final double jitter = ping == null ? Double.NaN : ping[1];
+            final Verdict verdict = buildVerdict(down, up, pingAvg, jitter, fGrade, loadedDown, loadedUp,
+                    downR.loaded.timeouts, upR.loaded.timeouts, ni);
 
-        // --- 2) download ---
-        status("Testing download…");
-        gaugeFromThread(-1f, "DOWNLOAD", C_GREEN, C_CYAN);
-        Counter dc = new Counter();
-        double downMbps = downloadTest(dc);
+            // metadata has had the whole test to arrive; wait a moment at most
+            try { metaThread.join(400); } catch (InterruptedException ignored) {}
+            String colo = metaOut[0].isEmpty() ? cfColo : metaOut[0];
+            final String fColo = colo, fCity = metaOut[1];
+            final String fMode = ni.modeName();
+            final String when = new SimpleDateFormat("dd MMM yyyy · h:mm a", Locale.US).format(new Date());
 
-        // --- 3) upload ---
-        status("Testing upload…");
-        gaugeFromThread(-1f, "UPLOAD", C_PURPLE, C_PINK);
-        Counter uc = new Counter();
-        double upMbps = uploadTest(uc);
+            cleanupStorage();
 
-        final double down = downMbps, up = upMbps;
-        final double downMB = dc.bytes.get() / 1048576.0;
-        final double upMB = uc.bytes.get() / 1048576.0;
-        final String fColo = colo, fCity = city;
-        final String when = new SimpleDateFormat("dd MMM yyyy · h:mm a", Locale.US).format(new Date());
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    animateValue(tvDown, down, 2);
+                    animateValue(tvUp, up, 2);
+                    animateValue(tvPing, pingAvg, 0);
+                    animateValue(tvJitter, jitter, 0);
+                    tvDate.setText(when);
 
-        cleanupStorage();
+                    gauge.setActive(false);
+                    gauge.setData((float) down, "DOWNLOAD", C_GREEN, C_CYAN);
 
-        runOnUiThread(new Runnable() {
+                    // bufferbloat row
+                    if (fGrade.isEmpty()) {
+                        styleBadge(tvBBGrade, "NOT GRADED", C_MUTED, 10.5f, 9, 3);
+                        tvBBNote.setTextColor(C_MUTED);
+                    } else {
+                        int gc = gradeColor(fGrade);
+                        styleBadge(tvBBGrade, "GRADE " + fGrade, gc, 10.5f, 9, 3);
+                        tvBBNote.setTextColor(gc);
+                    }
+                    tvBBLoaded.setText("Loaded latency   ↓ " + fmtLoaded(loadedDown, downR.loaded.timeouts)
+                            + "   ↑ " + fmtLoaded(loadedUp, upR.loaded.timeouts));
+                    tvBBNote.setText(fBbNote);
+
+                    // verdict banner with a soft entrance
+                    verdictBox.setAlpha(0f);
+                    verdictBox.setTranslationY(dp(6));
+                    tvVerdictTitle.setText(verdict.title);
+                    tvVerdictTitle.setTextColor(verdict.color);
+                    tvVerdictDetail.setText(verdict.detail);
+                    verdictBox.setBackground(tintedBox(verdict.color, 18f));
+                    verdictBox.animate().alpha(1f).translationY(0f).setDuration(380)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+
+                    tvData.setText("Data used   ↓ " + String.format(Locale.US, "%.1f", downMB) + " MB   ↑ "
+                            + String.format(Locale.US, "%.1f", upMB) + " MB");
+                    tvServer.setText("On " + fMode + "  ·  speed.cloudflare.com"
+                            + (fColo.isEmpty() ? "" : "  ·  " + fColo)
+                            + (fCity.isEmpty() ? "" : " (" + fCity + ")"));
+
+                    progress.setVisibility(View.INVISIBLE);
+                    btnStart.setEnabled(true);
+                    btnStart.setAlpha(1f);
+                    btnStart.setText("TEST AGAIN");
+                    tvStatus.setText("Test complete");
+                    btnStart.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                    testing = false;
+                    // glide down to the result card once it has re-laid out with the new text
+                    scrollToResultAfterLayout();
+                }
+            });
+        } catch (Throwable t) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    gauge.setActive(false);
+                    progress.setVisibility(View.INVISIBLE);
+                    btnStart.setEnabled(true);
+                    btnStart.setAlpha(1f);
+                    btnStart.setText("TRY AGAIN");
+                    tvStatus.setText("Test failed — check your connection");
+                    tvGraphCaption.setText("FAILED");
+                    tvGraphCaption.setTextColor(C_RED);
+                    tvVerdictTitle.setText("Test failed");
+                    tvVerdictTitle.setTextColor(C_RED);
+                    tvVerdictDetail.setText("The test could not complete. Check your connection and try again.");
+                    verdictBox.setBackground(tintedBox(C_RED, 18f));
+                    testing = false;
+                }
+            });
+        }
+    }
+
+    View.OnLayoutChangeListener resultScrollListener;
+
+    /**
+     * Scrolls so the top of the result card (date + verdict) lands just below the status bar.
+     * The verdict/tiles text grows the card after the test, so wait for that layout pass;
+     * a short fallback timer covers the case where the card size happens not to change.
+     */
+    private void scrollToResultAfterLayout() {
+        if (resultScrollListener != null) {
+            resCard.removeOnLayoutChangeListener(resultScrollListener);
+            resultScrollListener = null;
+        }
+        final Runnable doScroll = new Runnable() {
             @Override
             public void run() {
-                tvPing.setText(Double.isNaN(pingAvg) ? "—" : String.valueOf(Math.round(pingAvg)));
-                tvJitter.setText(Double.isNaN(jitter) ? "—" : String.valueOf(Math.round(jitter)));
-                tvDown.setText(String.format(Locale.US, "%.2f", down));
-                tvUp.setText(String.format(Locale.US, "%.2f", up));
-                tvDate.setText(when);
-                tvData.setText("Data used   ↓ " + String.format(Locale.US, "%.1f", downMB) + " MB   ↑ "
-                        + String.format(Locale.US, "%.1f", upMB) + " MB");
-                tvServer.setText("Server   speed.cloudflare.com" + (fColo.isEmpty() ? "" : " · " + fColo)
-                        + (fCity.isEmpty() ? "" : " (" + fCity + ")"));
-                gauge.setData((float) down, "DOWNLOAD", C_GREEN, C_CYAN);
-                progress.setVisibility(View.INVISIBLE);
-                btnStart.setEnabled(true);
-                btnStart.setAlpha(1f);
-                btnStart.setText("TEST AGAIN");
-                tvStatus.setText("Test complete");
-                testing = false;
+                scroll.smoothScrollTo(0, Math.max(0, resCard.getTop() - dp(4)));
+            }
+        };
+        final View.OnLayoutChangeListener l = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                resCard.removeOnLayoutChangeListener(this);
+                if (resultScrollListener == this) resultScrollListener = null;
+                scroll.post(doScroll);
+            }
+        };
+        resultScrollListener = l;
+        resCard.addOnLayoutChangeListener(l);
+        scroll.postDelayed(doScroll, 160);
+    }
+
+    /** Smooth count-up for a stat tile. */
+    private void animateValue(final TextView tv, final double target, final int decimals) {
+        if (Double.isNaN(target)) {
+            tv.setText("—");
+            return;
+        }
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, (float) target);
+        anim.setDuration(650);
+        anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                float v = (Float) animation.getAnimatedValue();
+                if (decimals == 0) tv.setText(String.valueOf(Math.round(v)));
+                else tv.setText(String.format(Locale.US, "%.2f", v));
             }
         });
+        valueAnims.add(anim);
+        anim.start();
     }
 
     private static class Counter {
         final AtomicLong bytes = new AtomicLong();
         volatile boolean stop = false;
+        volatile long stopAtBytes = Long.MAX_VALUE;
+    }
+
+    static class LoadedResult {
+        double avgMs = Double.NaN;
+        int samples = 0;
+        int timeouts = 0;
+        long bytes = 0;
+    }
+
+    /**
+     * Fires tiny 1 KB GET requests at the speed endpoint while a phase is running.
+     * Timeouts are recorded as samples at the timeout value (a lower bound), so a
+     * saturated link that cannot answer quickly still shows up as high loaded latency.
+     */
+    static class LoadedProbe {
+        private static class S {
+            final double ms;
+            final long doneNs;
+            final boolean timeout;
+            final long bytes;
+
+            S(double ms, long doneNs, boolean timeout, long bytes) {
+                this.ms = ms;
+                this.doneNs = doneNs;
+                this.timeout = timeout;
+                this.bytes = bytes;
+            }
+        }
+
+        private final ArrayList<S> samples = new ArrayList<>();
+        private volatile boolean stop = false;
+        private Thread thread;
+
+        void start() {
+            stop = false;
+            thread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    loop();
+                }
+            });
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        private void loop() {
+            while (true) {
+                long t0 = System.nanoTime();
+                double ms;
+                boolean to = false;
+                long got = 0;
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(DOWN + "1000").openConnection();
+                    c.setRequestProperty("User-Agent", UA);
+                    c.setRequestProperty("Cache-Control", "no-cache");
+                    c.setUseCaches(false);
+                    c.setConnectTimeout(LOADED_PROBE_TIMEOUT_MS);
+                    c.setReadTimeout(LOADED_PROBE_TIMEOUT_MS);
+                    int code = c.getResponseCode();
+                    if (code == 200) {
+                        InputStream in = c.getInputStream();
+                        byte[] b = new byte[512];
+                        int r;
+                        long firstNs = 0;
+                        while ((r = in.read(b)) > 0) {
+                            if (firstNs == 0) firstNs = System.nanoTime();
+                            got += r;
+                        }
+                        in.close();
+                        if (firstNs == 0) firstNs = System.nanoTime();
+                        ms = (firstNs - t0) / 1e6;
+                    } else {
+                        ms = LOADED_PROBE_TIMEOUT_MS;
+                        to = true;
+                    }
+                } catch (Throwable e) {
+                    ms = LOADED_PROBE_TIMEOUT_MS;
+                    to = true;
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                long done = System.nanoTime();
+                synchronized (samples) {
+                    samples.add(new S(ms, done, to, got));
+                }
+                if (stop) break;
+                sleepQuiet(LOADED_PROBE_GAP_MS);
+                if (stop) break;
+            }
+        }
+
+        /**
+         * Stops the probe loop and averages samples completed at or before acceptUntilNs
+         * (use Long.MAX_VALUE when the load is still running while the last probe lands).
+         */
+        LoadedResult stopAndWait(long acceptUntilNs) {
+            stop = true;
+            if (thread != null) {
+                try { thread.join(LOADED_PROBE_TIMEOUT_MS + 700); } catch (InterruptedException ignored) {}
+            }
+            LoadedResult r = new LoadedResult();
+            synchronized (samples) {
+                double sum = 0;
+                int n = 0;
+                for (S s : samples) {
+                    if (s.doneNs > acceptUntilNs) continue;
+                    sum += s.ms;
+                    n++;
+                    if (s.timeout) r.timeouts++;
+                    r.bytes += s.bytes;
+                }
+                r.samples = n;
+                if (n > 0) r.avgMs = sum / n;
+            }
+            return r;
+        }
     }
 
     // ---------- latency ----------
@@ -729,6 +1405,11 @@ public class MainActivity extends Activity {
             c.setReadTimeout(8000);
             c.setUseCaches(false);
             c.getResponseCode();
+            String ray = c.getHeaderField("cf-ray");
+            if (ray != null) {
+                int dash = ray.lastIndexOf('-');
+                if (dash > 0 && dash < ray.length() - 1) cfColo = ray.substring(dash + 1).trim();
+            }
             InputStream in = c.getInputStream();
             byte[] b = new byte[256];
             while (in.read(b) > 0) { /* drain */ }
@@ -772,7 +1453,9 @@ public class MainActivity extends Activity {
     }
 
     // ---------- download ----------
-    private double downloadTest(final Counter c) {
+    private PhaseResult downloadTest(final Counter c) {
+        c.stopAtBytes = c.bytes.get() + DOWN_CAP_BYTES;
+        final long phaseStart = c.bytes.get();
         Thread[] workers = new Thread[DOWN_STREAMS];
         for (int i = 0; i < workers.length; i++) {
             workers[i] = new Thread(new Runnable() {
@@ -784,31 +1467,62 @@ public class MainActivity extends Activity {
             workers[i].setDaemon(true);
             workers[i].start();
         }
-        sleepQuiet(WARMUP_MS);
+
+        // warm-up (never let it consume the whole data cap on a very fast link)
+        long warmUntil = System.nanoTime() + WARMUP_MS * 1000000L;
+        while (System.nanoTime() < warmUntil && c.bytes.get() - phaseStart < DOWN_WARMUP_MAX_BYTES) {
+            sleepQuiet(40);
+        }
+
+        graph.begin();
+        final LoadedProbe probe = new LoadedProbe();
+        probe.start();
+
         long base = c.bytes.get();
         long t0 = System.nanoTime();
         long deadline = t0 + DOWNLOAD_MS * 1000000L;
+        long lastT = t0, lastBytes = base;
         while (true) {
-            sleepQuiet(100);
+            sleepQuiet(80);
             long now = System.nanoTime();
-            long got = c.bytes.get() - base;
+            long total = c.bytes.get();
+            long got = total - base;
             double elapsed = (now - t0) / 1e9;
-            if (now >= deadline || got >= DOWN_CAP_BYTES) break;
-            if (elapsed >= 0.25) {
+            if (now - lastT >= 190000000L) {
+                long db = total - lastBytes;
+                double dt = Math.max((now - lastT) / 1e9, 0.001);
+                int phase = GraphView.PHASE_DOWN;
+                graph.add((float) (db * 8.0 / dt / 1e6), C_GREEN, phase);
+                lastT = now;
+                lastBytes = total;
+            }
+            if (now >= deadline || total >= c.stopAtBytes) break;
+            if (elapsed >= 0.2) {
                 gaugeFromThread((float) (got * 8.0 / elapsed / 1e6), "DOWNLOAD", C_GREEN, C_CYAN);
             }
         }
+        long tEnd = System.nanoTime();
+        long endBytes = c.bytes.get();
+        // keep the streams running while the in-flight loaded probe lands
+        LoadedResult loaded = probe.stopAndWait(Long.MAX_VALUE);
         c.stop = true;
-        long end = c.bytes.get();
-        double sec = Math.max((System.nanoTime() - t0) / 1e9, 0.001);
+
+        double sec = Math.max((tEnd - t0) / 1e9, 0.001);
         for (Thread t : workers) {
             try { t.join(1200); } catch (InterruptedException ignored) {}
         }
-        return (end - base) * 8.0 / sec / 1e6;
+        double mbps = (endBytes - base) * 8.0 / sec / 1e6;
+        if (mbps < 0 || Double.isNaN(mbps)) mbps = 0;
+        graph.add((float) mbps, C_GREEN, GraphView.PHASE_DOWN);
+
+        PhaseResult pr = new PhaseResult();
+        pr.mbps = mbps;
+        pr.loaded = loaded;
+        return pr;
     }
 
     private void downloadWorker(Counter c) {
-        while (!c.stop) {
+        while (!c.stop && c.bytes.get() < c.stopAtBytes) {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(DOWN + "50000000").openConnection();
@@ -827,6 +1541,7 @@ public class MainActivity extends Activity {
                 int r;
                 while (!c.stop && (r = in.read(buf)) > 0) {
                     c.bytes.addAndGet(r);
+                    if (c.bytes.get() >= c.stopAtBytes) break;
                 }
                 in.close();
             } catch (Throwable ignored) {
@@ -839,21 +1554,27 @@ public class MainActivity extends Activity {
 
     // ---------- upload ----------
     // Fixed-length POSTs; a payload counts only after the server confirms it with HTTP 200.
-    private double uploadTest(final Counter c) {
+    private PhaseResult uploadTest(final Counter c) {
         byte[] pattern = new byte[262144];
         for (int i = 0; i < pattern.length; i++) pattern[i] = (byte) (i * 31 + 7);
         int chunk = UP_START_CHUNK;
         long confirmed = 0;
         long tStart = System.nanoTime();
         long deadline = tStart + UPLOAD_MS * 1000000L;
+
+        final LoadedProbe probe = new LoadedProbe();
+        probe.start();
+
         while (System.nanoTime() < deadline && confirmed < UP_CAP_BYTES) {
+            int send = (int) Math.min(chunk, UP_CAP_BYTES - confirmed);
+            if (send < UP_MIN_CHUNK) break;
             HttpURLConnection conn = null;
             long t0 = System.nanoTime();
             try {
                 conn = (HttpURLConnection) new URL(UP).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(chunk);
+                conn.setFixedLengthStreamingMode(send);
                 conn.setRequestProperty("User-Agent", UA);
                 conn.setRequestProperty("Content-Type", "application/octet-stream");
                 conn.setRequestProperty("Cache-Control", "no-cache");
@@ -862,8 +1583,8 @@ public class MainActivity extends Activity {
                 conn.setReadTimeout(12000);
                 OutputStream out = conn.getOutputStream();
                 int off = 0;
-                while (off < chunk) {
-                    int nn = Math.min(pattern.length, chunk - off);
+                while (off < send) {
+                    int nn = Math.min(pattern.length, send - off);
                     out.write(pattern, 0, nn);
                     off += nn;
                 }
@@ -878,13 +1599,14 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {}
                 long t1 = System.nanoTime();
                 if (code == 200 || code == 201 || code == 204) {
-                    confirmed += chunk;
+                    confirmed += send;
                     c.bytes.set(confirmed);
                     double elapsed = (t1 - tStart) / 1e9;
-                    if (elapsed >= 0.25) {
+                    double dt = Math.max((t1 - t0) / 1e9, 0.001);
+                    graph.add((float) (send * 8.0 / dt / 1e6), C_PURPLE, GraphView.PHASE_UP);
+                    if (elapsed >= 0.2) {
                         gaugeFromThread((float) (confirmed * 8.0 / elapsed / 1e6), "UPLOAD", C_PURPLE, C_PINK);
                     }
-                    double dt = (t1 - t0) / 1e9;
                     if (dt < 0.35 && chunk < UP_MAX_CHUNK) chunk *= 2;
                     else if (dt > 2.0 && chunk > UP_MIN_CHUNK) chunk /= 2;
                 } else {
@@ -898,9 +1620,139 @@ public class MainActivity extends Activity {
                 if (conn != null) conn.disconnect();
             }
         }
-        double sec = Math.max((System.nanoTime() - tStart) / 1e9, 0.001);
-        if (confirmed <= 0) return 0;
-        return confirmed * 8.0 / sec / 1e6;
+        long tEnd = System.nanoTime();
+        // only count probes that completed while uploads were still in flight
+        LoadedResult loaded = probe.stopAndWait(tEnd);
+
+        double sec = Math.max((tEnd - tStart) / 1e9, 0.001);
+        double mbps = confirmed * 8.0 / sec / 1e6;
+        if (confirmed <= 0) {
+            mbps = 0;
+            graph.add(0f, C_PURPLE, GraphView.PHASE_UP);
+        }
+        PhaseResult pr = new PhaseResult();
+        pr.mbps = mbps;
+        pr.loaded = loaded;
+        return pr;
+    }
+
+    // =====================================================================
+    // Bufferbloat grading + plain-language verdict
+    // =====================================================================
+    /** Grade from latency added under load (idle → loaded). A is best, F is worst. */
+    static String bufferGrade(double addedMs) {
+        if (addedMs < 30) return "A";
+        if (addedMs < 60) return "B";
+        if (addedMs < 100) return "C";
+        if (addedMs < 200) return "D";
+        if (addedMs < 400) return "E";
+        return "F";
+    }
+
+    static int gradeColor(String grade) {
+        if ("A".equals(grade)) return C_GREEN;
+        if ("B".equals(grade)) return C_CYAN;
+        if ("C".equals(grade)) return C_AMBER;
+        if ("D".equals(grade)) return C_ORANGE;
+        if ("E".equals(grade)) return C_PINK;
+        return C_RED;
+    }
+
+    static String gradeDesc(String grade) {
+        switch (grade) {
+            case "A": return "Low";
+            case "B": return "Slight";
+            case "C": return "Noticeable";
+            case "D": return "High";
+            case "E": return "Very high";
+            default: return "Severe";
+        }
+    }
+
+    static Verdict buildVerdict(double down, double up, double ping, double jitter, String grade,
+                                double loadedDown, double loadedUp, int downTimeouts, int upTimeouts,
+                                NetInfo ni) {
+        boolean badBuffer = "D".equals(grade) || "E".equals(grade) || "F".equals(grade);
+        boolean goodBuffer = "A".equals(grade) || "B".equals(grade);
+        boolean gamingOk = !Double.isNaN(ping) && ping <= 80 && jitter <= 25 && goodBuffer;
+
+        String title;
+        int color;
+        StringBuilder d = new StringBuilder();
+
+        if (down >= 25 && up >= 5 && !Double.isNaN(ping) && ping <= 80 && !badBuffer) {
+            title = "Excellent connection";
+            color = C_GREEN;
+            d.append("Great for 4K streaming, video calls").append(gamingOk ? ", gaming" : "").append(" and large downloads.");
+        } else if (down >= 10 && up >= 2 && !Double.isNaN(ping) && ping <= 120) {
+            if (badBuffer) {
+                title = "Fast but laggy under load";
+                color = C_AMBER;
+                d.append("Smooth for HD video, browsing and social media.");
+            } else {
+                title = "Good connection";
+                color = C_CYAN;
+                d.append("Smooth for HD video, browsing and social media.");
+                if (gamingOk) d.append(" Video calls and gaming should feel responsive.");
+            }
+        } else if (down >= 4) {
+            title = "Fair connection";
+            color = C_AMBER;
+            d.append("Fine for HD/SD video, browsing and social media.");
+        } else if (down >= 1) {
+            title = "Slow connection";
+            color = C_ORANGE;
+            d.append("Enough for browsing, chats and SD video; heavy apps will struggle.");
+        } else {
+            title = "Very slow connection";
+            color = C_RED;
+            d.append("Only basic browsing and messaging will work reliably.");
+        }
+
+        if (up < 1.5) {
+            d.append(" Upload is very limited (").append(fmt2(up)).append(" Mbps), so video calls and sending files will struggle.");
+        } else if (up < 3 && down >= 10) {
+            d.append(" Upload (").append(fmt2(up)).append(" Mbps) is modest for large uploads.");
+        }
+
+        if (badBuffer) {
+            boolean downWorst = !Double.isNaN(loadedDown) && (Double.isNaN(loadedUp) || loadedDown >= loadedUp);
+            double worst = downWorst ? loadedDown : loadedUp;
+            int worstTimeouts = downWorst ? downTimeouts : upTimeouts;
+            d.append(" Bufferbloat grade ").append(grade).append(": latency reaches ")
+                    .append(fmtLoaded(worst, worstTimeouts))
+                    .append(" under load, so calls and gaming may stutter when the connection is busy.");
+        } else if ("C".equals(grade)) {
+            d.append(" Mild bufferbloat (grade C): expect some lag when the connection is busy.");
+        } else if (goodBuffer && down >= 10 && up >= 2) {
+            d.append(" Latency stays stable under load.");
+        }
+
+        if (!Double.isNaN(ping) && ping > 200) {
+            d.append(" Idle latency is high (").append(Math.round(ping)).append(" ms).");
+        }
+
+        if (ni != null && ni.weakSignal() && (down < 10 || badBuffer)) {
+            d.append(" Weak mobile signal (").append(ni.rsrp).append(" dBm) is likely the main limit.");
+        }
+        if (ni != null && ni.hotspot) {
+            d.append(" Hotspot is on, so connected devices share this speed.");
+        }
+
+        return new Verdict(title, d.toString(), color);
+    }
+
+    static String fmt2(double v) {
+        return String.format(Locale.US, "%.2f", v);
+    }
+
+    static String fmtMs(double v) {
+        return String.format(Locale.US, "%,.0f", v);
+    }
+
+    static String fmtLoaded(double ms, int timeouts) {
+        if (Double.isNaN(ms)) return "—";
+        return (timeouts > 0 ? "≥" : "") + fmtMs(ms) + " ms";
     }
 
     // =====================================================================

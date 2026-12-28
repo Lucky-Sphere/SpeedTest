@@ -1,18 +1,24 @@
 # LYL SpeedTest
 
-A native Android speed test for mobile networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~29 KB.
+A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~45 KB.
 
 - **App name:** LYL SpeedTest
 - **Package:** `com.luckysphere.speedtest`
-- **Version:** 1.2 (versionCode 3)
+- **Version:** 1.3 (versionCode 4)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
 
-- **Live speed dial** — gradient gauge that updates in real time during the download and upload phases (logarithmic 0–100 Mbps scale).
-- **Connection panel** — operator, network type badge (LTE / 5G NR / …), and signal chips: RSRP, RSRQ, SNR, band, bars, data SIM.
-- **Result card** — Download, Upload, Ping, Jitter, date/time of the test, data used, and server location.
-- **Light on data** — short phases and hard byte caps (see below). A full test on a slow 4G link uses only ~5 MB.
+- **Live speed dial** — animated gradient gauge (logarithmic 0–100 Mbps scale) that eases toward each reading; a comet circles the track while the first value of a phase is pending.
+- **Live throughput graph** — scrolling 12 s chart under the dial: green download trace, purple upload trace, gradient fill, pulsing live dot, auto-scaled axis. Drawn in memory only.
+- **Connection mode detection** — header pill shows the active network: `MOBILE DATA`, `WI-FI`, `HOTSPOT`, `ETHERNET`, `VPN` or `OFFLINE`. The connection card adapts to the mode:
+  - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
+  - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
+  - **Hotspot / tethering** — on Android 16 (API 36+) the app listens to the public `TetheringManager` callback, so an active Wi‑Fi hotspot, USB or Bluetooth tether is flagged as `HOTSPOT` with the upstream connection still shown (e.g. LTE + signal). On older Android versions the app still reports the underlying mobile/Wi‑Fi/Ethernet link.
+- **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F, with the added milliseconds shown.
+- **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
+- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box, date/time of the test, data used, and server location.
+- **Light on data** — short phases and hard byte caps (see below). A full test uses roughly 5–16 MB depending on link speed.
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 
 | Idle | Testing | Result |
@@ -28,8 +34,39 @@ All traffic goes from the phone over its own connection (Wi‑Fi or mobile data)
 | Latency / jitter | `https://speed.cloudflare.com/__down?bytes=1000` | 1 warm-up probe discarded, then 6 fresh HTTPS requests timed to first byte. Jitter = mean absolute difference between consecutive samples. |
 | Download | `https://speed.cloudflare.com/__down?bytes=50000000` | 4 parallel streams, 600 ms warm-up excluded, 5 s measurement window, stops early after 25 MB transferred. |
 | Upload | `https://speed.cloudflare.com/__up` | Sequential fixed-length POSTs for 5 s (max 8 MB). A payload is counted only after the server confirms it with HTTP 200. Chunk size adapts between 16 KB and 1 MB to the link speed. |
+| Loaded latency | `https://speed.cloudflare.com/__down?bytes=1000` | During both the download and the upload window, a 1 KB probe is fired every ~150 ms (1.2 s timeout each) while the streams are active. Mean time to first byte is compared with the idle ping. |
 
 Server location is decided by Cloudflare's anycast routing (nearest edge to the carrier). The app does not pick a server; the `server` line in the result card shows the Cloudflare colo/city when available.
+
+### Bufferbloat grading
+
+`added latency = worst loaded latency (download or upload) − idle ping average`
+
+| Grade | Added latency | Meaning |
+|---|---|---|
+| A | < 30 ms | Low latency under load |
+| B | 30–59 ms | Slight increase under load |
+| C | 60–99 ms | Noticeable increase under load |
+| D | 100–199 ms | High latency under load |
+| E | 200–399 ms | Very high latency under load |
+| F | ≥ 400 ms | Severe latency under load |
+
+A probe that hits the 1.2 s timeout is counted at the timeout value and marked with `≥`, so a saturated link that cannot answer still shows up as high loaded latency instead of disappearing from the average. If the idle baseline or all loaded probes fail, bufferbloat is shown as "Not graded" and the verdict still stands on the other metrics.
+
+### Verdict
+
+The headline is chosen from the measured speed, latency, bufferbloat and signal:
+
+| Verdict | Typical rule of thumb |
+|---|---|
+| Excellent connection | ≥ 25 Mbps down, ≥ 5 Mbps up, ping ≤ 80 ms, bufferbloat A/B |
+| Good connection | ≥ 10 Mbps down, ≥ 2 Mbps up, ping ≤ 120 ms, bufferbloat A/B/C |
+| Fast but laggy under load | Same speed as Good, but bufferbloat D–F |
+| Fair connection | ≥ 4 Mbps down |
+| Slow connection | ≥ 1 Mbps down |
+| Very slow connection | < 1 Mbps down |
+
+The detail line always reflects what limits the connection: very limited upload, bufferbloat grade and loaded latency, high idle latency, weak mobile signal (RSRP ≤ −105 dBm) and an active hotspot.
 
 ### Test profile
 
@@ -39,6 +76,8 @@ Server location is decided by Cloudflare's anycast routing (nearest edge to the 
 | Download window / warm-up / cap | 5 s / 0.6 s / 25 MB |
 | Upload window / cap | 5 s / 8 MB |
 | Parallel download streams | 4 |
+| Loaded-latency probes | 1 KB every ~150 ms during download and upload |
+| Live graph window | 12 s, ~5 samples/s during download |
 | Typical duration | ~12–15 s |
 
 ## Building
@@ -79,19 +118,21 @@ adb shell am start -n com.luckysphere.speedtest/.MainActivity
 | Permission | Why |
 |---|---|
 | `INTERNET` | Run the speed test |
-| `ACCESS_NETWORK_STATE` | Detect whether the active network is mobile data |
-| `ACCESS_FINE_LOCATION` | Required by Android to read LTE/5G cell signal strength and band |
+| `ACCESS_NETWORK_STATE` | Detect the active network type and, on Android 16+, receive hotspot/tethering state from `TetheringManager` |
+| `ACCESS_FINE_LOCATION` | Required by Android to read LTE/5G cell signal strength and band, and to read the connected Wi‑Fi SSID |
 | `READ_PHONE_STATE` | Required by Android to read the current data network type |
 
-If Location/Phone permissions are denied, the app still works; the signal chips simply show "Signal info unavailable".
+If Location/Phone permissions are denied, the app still works; the signal chips simply show "Signal info unavailable" and the Wi‑Fi name falls back to "Wi‑Fi network".
 
 ## Project layout
 
 ```
 AndroidManifest.xml
 java/com/luckysphere/speedtest/
-  MainActivity.java     test engine, network/signal info, programmatic UI
-  GaugeView.java        Canvas-drawn speed dial
+  MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
+  GaugeView.java        animated Canvas speed dial
+  GraphView.java        live throughput chart
+  TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
 res/
   drawable/ic_launcher_foreground.xml
   mipmap-anydpi-v26/ic_launcher.xml
