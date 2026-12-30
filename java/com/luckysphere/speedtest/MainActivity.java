@@ -48,6 +48,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -61,20 +62,30 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.4";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.5";
 
-    // ---------- test profile: light, fast, data-efficient ----------
+    // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
-    static final int DOWNLOAD_MS = 5000;                     // 5 s download phase
-    static final int UPLOAD_MS = 5000;                       // 5 s upload phase
-    static final int WARMUP_MS = 600;                        // excluded from the average
-    static final long DOWN_WARMUP_MAX_BYTES = 6L * 1024 * 1024; // never let warm-up eat the cap
-    static final long DOWN_CAP_BYTES = 25L * 1024 * 1024;    // stop download early after 25 MB total
-    static final long UP_CAP_BYTES = 8L * 1024 * 1024;       // stop upload early after 8 MB
+    static final int DOWNLOAD_MS = 5000;                     // hard max download measurement window
+    static final int UPLOAD_MS = 5000;                       // hard max upload measurement window
+    static final int WARMUP_MS = 600;                        // download warm-up, excluded from the average
+    // Base data caps, kept for slow links: a phase stops once this much has moved.
+    static final long DOWN_CAP_BYTES = 25L * 1024 * 1024;    // 25 MB download
+    static final long UP_CAP_BYTES = 8L * 1024 * 1024;       // 8 MB upload
+    // On fast links the budget grows with the measured rate so a full measurement
+    // window fits, up to a hard ceiling (warm-up bytes included in both).
+    static final long DOWN_MAX_CAP_BYTES = 500L * 1024 * 1024; // 500 MB download ceiling
+    static final long UP_MAX_CAP_BYTES = 250L * 1024 * 1024;   // 250 MB upload ceiling (+ in-flight POSTs)
+    static final double DOWN_TARGET_MEASURE_S = 2.0;         // steady window a fast link gets
+    static final double UP_TARGET_MEASURE_S = 2.0;
+    static final long DOWN_WARMUP_MAX_BYTES = 40L * 1024 * 1024; // warm-up data ceiling
     static final int DOWN_STREAMS = 4;
+    static final int UP_STREAMS = 4;                         // parallel upload streams on fast links
+    static final int UP_WARMUP_MS = 400;                     // upload chunk-size ramp, excluded
+    static final long UP_WARMUP_MAX_BYTES = 40L * 1024 * 1024;
     static final int UP_MIN_CHUNK = 16384;                   // 16 KB
     static final int UP_START_CHUNK = 65536;                 // 64 KB
-    static final int UP_MAX_CHUNK = 1048576;                 // 1 MB
+    static final int UP_MAX_CHUNK = 16 * 1024 * 1024;        // 16 MB (halves on server errors)
 
     // loaded-latency probes (tiny 1 KB requests fired during download & upload)
     static final int LOADED_PROBE_TIMEOUT_MS = 1200;
@@ -1311,7 +1322,7 @@ public class MainActivity extends Activity {
             gaugeFromThread(-1f, "UPLOAD", C_PURPLE, C_PINK);
             graphCaption("UPLOAD · LIVE", C_PURPLE);
             Counter uc = new Counter();
-            PhaseResult upR = uploadTest(uc);
+            PhaseResult upR = uploadTest(uc, downR.mbps);
             graph.finish();
             graphCaption("TEST COMPLETE", C_MUTED);
             status("Finishing…");
@@ -1702,10 +1713,25 @@ public class MainActivity extends Activity {
         return new double[]{avg, jit};
     }
 
+    /**
+     * Bytes a phase may move in its measurement window at rateMbps, clamped to
+     * [minBytes, maxBytes]. Slow links keep the base cap; fast links get enough
+     * bytes for a full targetSec window, up to the hard ceiling.
+     */
+    static long budgetFor(double rateMbps, double targetSec, long minBytes, long maxBytes) {
+        double bytes = Math.max(0.0, rateMbps) * targetSec * 1e6 / 8.0;
+        long b = (long) Math.ceil(bytes);
+        if (b < minBytes) b = minBytes;
+        if (b > maxBytes) b = maxBytes;
+        return Math.max(0L, b);
+    }
+
     // ---------- download ----------
     private PhaseResult downloadTest(final Counter c) {
-        c.stopAtBytes = c.bytes.get() + DOWN_CAP_BYTES;
-        final long phaseStart = c.bytes.get();
+        final long phaseStartNs = System.nanoTime();
+        c.stop = false;
+        // during warm-up the workers may use the warm-up allowance without stalling
+        c.stopAtBytes = DOWN_WARMUP_MAX_BYTES;
         Thread[] workers = new Thread[DOWN_STREAMS];
         for (int i = 0; i < workers.length; i++) {
             workers[i] = new Thread(new Runnable() {
@@ -1718,35 +1744,56 @@ public class MainActivity extends Activity {
             workers[i].start();
         }
 
-        // warm-up (never let it consume the whole data cap on a very fast link)
-        long warmUntil = System.nanoTime() + WARMUP_MS * 1000000L;
-        while (System.nanoTime() < warmUntil && c.bytes.get() - phaseStart < DOWN_WARMUP_MAX_BYTES) {
-            sleepQuiet(40);
+        // warm-up: let the TCP windows open, then exclude everything transferred so far
+        long warmUntil = phaseStartNs + WARMUP_MS * 1000000L;
+        while (System.nanoTime() < warmUntil && c.bytes.get() < DOWN_WARMUP_MAX_BYTES) {
+            sleepQuiet(20);
         }
+        long warmBytes = c.bytes.get();
+        double warmSec = Math.max((System.nanoTime() - phaseStartNs) / 1e9, 0.001);
+        double warmRate = warmBytes * 8.0 / warmSec / 1e6;   // Mbps
 
         graph.begin();
         final LoadedProbe probe = new LoadedProbe();
         probe.start();
 
-        long base = c.bytes.get();
+        final long base = c.bytes.get();
         long t0 = System.nanoTime();
         long deadline = t0 + DOWNLOAD_MS * 1000000L;
+        final long minBytes = Math.max(0L, DOWN_CAP_BYTES - warmBytes);
+        final long maxBytes = Math.max(minBytes, DOWN_MAX_CAP_BYTES - warmBytes);
+        // slow link: the 25 MB base cap; fast link: enough bytes for a 2 s window
+        long budget = budgetFor(warmRate, DOWN_TARGET_MEASURE_S, minBytes, maxBytes);
+        c.stopAtBytes = base + budget;
+
         long lastT = t0, lastBytes = base;
+        double smoothRate = warmRate;
         while (true) {
             sleepQuiet(80);
             long now = System.nanoTime();
             long total = c.bytes.get();
             long got = total - base;
             double elapsed = (now - t0) / 1e9;
+
             if (now - lastT >= 190000000L) {
                 long db = total - lastBytes;
                 double dt = Math.max((now - lastT) / 1e9, 0.001);
-                int phase = GraphView.PHASE_DOWN;
-                graph.add((float) (db * 8.0 / dt / 1e6), C_GREEN, phase);
+                graph.add((float) (db * 8.0 / dt / 1e6), C_GREEN, GraphView.PHASE_DOWN);
+                double inst = db * 8.0 / dt / 1e6;
+                smoothRate = smoothRate <= 0 ? inst : smoothRate * 0.4 + inst * 0.6;
                 lastT = now;
                 lastBytes = total;
             }
-            if (now >= deadline || total >= c.stopAtBytes) break;
+
+            // grow (never shrink) the budget as the measured rate becomes clear
+            double avgRate = got * 8.0 / Math.max(elapsed, 0.001) / 1e6;
+            long want = budgetFor(Math.max(smoothRate, avgRate), DOWN_TARGET_MEASURE_S, minBytes, maxBytes);
+            if (want > budget) {
+                budget = want;
+                c.stopAtBytes = base + budget;
+            }
+
+            if (now >= deadline || got >= budget) break;
             if (elapsed >= 0.2) {
                 gaugeFromThread((float) (got * 8.0 / elapsed / 1e6), "DOWNLOAD", C_GREEN, C_CYAN);
             }
@@ -1772,7 +1819,11 @@ public class MainActivity extends Activity {
     }
 
     private void downloadWorker(Counter c) {
-        while (!c.stop && c.bytes.get() < c.stopAtBytes) {
+        while (!c.stop) {
+            if (c.bytes.get() >= c.stopAtBytes) {
+                sleepQuiet(15);
+                continue;
+            }
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(DOWN + "50000000").openConnection();
@@ -1791,7 +1842,8 @@ public class MainActivity extends Activity {
                 int r;
                 while (!c.stop && (r = in.read(buf)) > 0) {
                     c.bytes.addAndGet(r);
-                    if (c.bytes.get() >= c.stopAtBytes) break;
+                    // soft cap: pause with the connection open until the loop raises it
+                    while (!c.stop && c.bytes.get() >= c.stopAtBytes) sleepQuiet(15);
                 }
                 in.close();
             } catch (Throwable ignored) {
@@ -1804,23 +1856,127 @@ public class MainActivity extends Activity {
 
     // ---------- upload ----------
     // Fixed-length POSTs; a payload counts only after the server confirms it with HTTP 200.
-    private PhaseResult uploadTest(final Counter c) {
-        byte[] pattern = new byte[262144];
+    // Slow links use one stream and small chunks (same as before). Fast links fan out
+    // over several streams with large chunks so a gigabit uplink can be measured.
+    private static class UpPost {
+        final long startNs, endNs;
+        final int bytes;
+
+        UpPost(long startNs, long endNs, int bytes) {
+            this.startNs = startNs;
+            this.endNs = endNs;
+            this.bytes = bytes;
+        }
+    }
+
+    private PhaseResult uploadTest(final Counter c, double downMbps) {
+        final int streams = downMbps >= 100.0 ? UP_STREAMS : 1;
+        final byte[] pattern = new byte[262144];
         for (int i = 0; i < pattern.length; i++) pattern[i] = (byte) (i * 31 + 7);
-        int chunk = UP_START_CHUNK;
-        long confirmed = 0;
-        long tStart = System.nanoTime();
-        long deadline = tStart + UPLOAD_MS * 1000000L;
+        final List<UpPost> posts = Collections.synchronizedList(new ArrayList<UpPost>());
+
+        final long phaseStartNs = System.nanoTime();
+        c.stop = false;
+        c.bytes.set(0);
+        c.stopAtBytes = UP_WARMUP_MAX_BYTES;   // warm-up allowance, never stalls the ramp
+        Thread[] workers = new Thread[streams];
+        for (int i = 0; i < workers.length; i++) {
+            workers[i] = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    uploadWorker(c, pattern, posts);
+                }
+            });
+            workers[i].setDaemon(true);
+            workers[i].start();
+        }
+
+        // warm-up: let the chunk size ramp and the TCP windows open, then start the clock
+        long warmUntil = phaseStartNs + UP_WARMUP_MS * 1000000L;
+        while (System.nanoTime() < warmUntil && c.bytes.get() < UP_WARMUP_MAX_BYTES) {
+            sleepQuiet(20);
+        }
+        long warmBytes = c.bytes.get();      // bytes handed to the sockets so far
+        double warmSec = Math.max((System.nanoTime() - phaseStartNs) / 1e9, 0.001);
+        double warmRate = warmBytes * 8.0 / warmSec / 1e6;
+
+        final long base = c.bytes.get();
+        final long t0 = System.nanoTime();
+        long deadline = t0 + UPLOAD_MS * 1000000L;
+        final long minBytes = Math.max(0L, UP_CAP_BYTES - warmBytes);
+        final long maxBytes = Math.max(minBytes, UP_MAX_CAP_BYTES - warmBytes);
+        long budget = budgetFor(warmRate, UP_TARGET_MEASURE_S, minBytes, maxBytes);
+        c.stopAtBytes = base + budget;
 
         final LoadedProbe probe = new LoadedProbe();
         probe.start();
 
-        while (System.nanoTime() < deadline && confirmed < UP_CAP_BYTES) {
-            int send = (int) Math.min(chunk, UP_CAP_BYTES - confirmed);
-            if (send < UP_MIN_CHUNK) break;
+        while (true) {
+            sleepQuiet(40);
+            long now = System.nanoTime();
+            long got = c.bytes.get() - base;
+            double elapsed = (now - t0) / 1e9;
+
+            // Written bytes grow smoothly (confirmed POSTs land in whole-chunk bursts),
+            // so the average rate since t0 is a stable basis for growing the budget.
+            double avgRate = got * 8.0 / Math.max(elapsed, 0.001) / 1e6;
+            long want = budgetFor(Math.max(warmRate, avgRate), UP_TARGET_MEASURE_S, minBytes, maxBytes);
+            if (want > budget) {
+                budget = want;
+                c.stopAtBytes = base + budget;
+            }
+
+            if (now >= deadline || got >= budget) break;
+            if (elapsed >= 0.2) {
+                gaugeFromThread((float) (got * 8.0 / elapsed / 1e6), "UPLOAD", C_PURPLE, C_PINK);
+            }
+        }
+        // close the window: workers cut off in-flight POSTs and record what they wrote
+        c.stop = true;
+        for (Thread t : workers) {
+            try { t.join(5000); } catch (InterruptedException ignored) {}
+        }
+        long tEnd = System.nanoTime();
+        // only count probes that completed while uploads were still in flight
+        LoadedResult loaded = probe.stopAndWait(tEnd);
+
+        // Each POST moved its bytes evenly between its start and end, so only the part
+        // that falls inside [t0, tEnd] counts: no boundary bias from POSTs that began
+        // during warm-up or were cut off when the window closed.
+        double windowSec = Math.max((tEnd - t0) / 1e9, 0.001);
+        double bytesInWindow = 0;
+        synchronized (posts) {
+            for (UpPost p : posts) {
+                long s = Math.max(p.startNs, t0);
+                long e = Math.min(p.endNs, tEnd);
+                if (e > s) {
+                    bytesInWindow += p.bytes * (double) (e - s) / Math.max(1L, p.endNs - p.startNs);
+                }
+            }
+        }
+        double mbps = bytesInWindow * 8.0 / windowSec / 1e6;
+        if (bytesInWindow <= 0) {
+            mbps = 0;
+            graph.add(0f, C_PURPLE, GraphView.PHASE_UP);
+        }
+        PhaseResult pr = new PhaseResult();
+        pr.mbps = mbps;
+        pr.loaded = loaded;
+        return pr;
+    }
+
+    private void uploadWorker(Counter c, byte[] pattern, List<UpPost> posts) {
+        int chunk = UP_START_CHUNK;
+        while (!c.stop) {
+            if (c.bytes.get() >= c.stopAtBytes) {
+                sleepQuiet(10);
+                continue;
+            }
             HttpURLConnection conn = null;
             long t0 = System.nanoTime();
+            long written = 0;
             try {
+                int send = chunk;
                 conn = (HttpURLConnection) new URL(UP).openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
@@ -1830,13 +1986,22 @@ public class MainActivity extends Activity {
                 conn.setRequestProperty("Cache-Control", "no-cache");
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(8000);
-                conn.setReadTimeout(12000);
+                conn.setReadTimeout(15000);
                 OutputStream out = conn.getOutputStream();
                 int off = 0;
+                boolean cut = false;
                 while (off < send) {
+                    if (c.stop) { cut = true; break; }
                     int nn = Math.min(pattern.length, send - off);
                     out.write(pattern, 0, nn);
                     off += nn;
+                    written += nn;
+                    c.bytes.addAndGet(nn);   // progress: bytes handed to the socket
+                }
+                if (cut) {
+                    // window closed mid-POST: keep the bytes that did go out
+                    if (written > 0) posts.add(new UpPost(t0, System.nanoTime(), (int) written));
+                    break;
                 }
                 out.flush();
                 out.close();
@@ -1849,41 +2014,28 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {}
                 long t1 = System.nanoTime();
                 if (code == 200 || code == 201 || code == 204) {
-                    confirmed += send;
-                    c.bytes.set(confirmed);
-                    double elapsed = (t1 - tStart) / 1e9;
+                    posts.add(new UpPost(t0, t1, send));
                     double dt = Math.max((t1 - t0) / 1e9, 0.001);
                     graph.add((float) (send * 8.0 / dt / 1e6), C_PURPLE, GraphView.PHASE_UP);
-                    if (elapsed >= 0.2) {
-                        gaugeFromThread((float) (confirmed * 8.0 / elapsed / 1e6), "UPLOAD", C_PURPLE, C_PINK);
+                    // adapt the POST size to the link speed (per worker)
+                    if (dt < 0.25 && chunk < UP_MAX_CHUNK) {
+                        chunk = (int) Math.min((long) UP_MAX_CHUNK, (long) chunk * 4);
+                    } else if (dt < 0.6 && chunk < UP_MAX_CHUNK) {
+                        chunk = (int) Math.min((long) UP_MAX_CHUNK, (long) chunk * 2);
+                    } else if (dt > 2.0 && chunk > UP_MIN_CHUNK) {
+                        chunk = Math.max(UP_MIN_CHUNK, chunk / 2);
                     }
-                    if (dt < 0.35 && chunk < UP_MAX_CHUNK) chunk *= 2;
-                    else if (dt > 2.0 && chunk > UP_MIN_CHUNK) chunk /= 2;
                 } else {
-                    if (chunk > UP_MIN_CHUNK) chunk /= 2;
+                    if (chunk > UP_MIN_CHUNK) chunk = Math.max(UP_MIN_CHUNK, chunk / 2);
                     sleepQuiet(100);
                 }
             } catch (Throwable ignored) {
-                if (chunk > UP_MIN_CHUNK) chunk /= 2;
-                sleepQuiet(100);
+                if (chunk > UP_MIN_CHUNK) chunk = Math.max(UP_MIN_CHUNK, chunk / 2);
+                if (!c.stop) sleepQuiet(100);
             } finally {
                 if (conn != null) conn.disconnect();
             }
         }
-        long tEnd = System.nanoTime();
-        // only count probes that completed while uploads were still in flight
-        LoadedResult loaded = probe.stopAndWait(tEnd);
-
-        double sec = Math.max((tEnd - tStart) / 1e9, 0.001);
-        double mbps = confirmed * 8.0 / sec / 1e6;
-        if (confirmed <= 0) {
-            mbps = 0;
-            graph.add(0f, C_PURPLE, GraphView.PHASE_UP);
-        }
-        PhaseResult pr = new PhaseResult();
-        pr.mbps = mbps;
-        pr.loaded = loaded;
-        return pr;
     }
 
     // =====================================================================

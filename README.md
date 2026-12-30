@@ -3,7 +3,7 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.4 (versionCode 5)
+- **Version:** 1.5 (versionCode 6)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
@@ -18,7 +18,7 @@ A native Android speed test for mobile and Wi‑Fi networks. Built as a single-a
 - **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The result card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
 - **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box with grade scale, date/time of the test, data used, and server location. Download and upload tiles switch their unit to Gbps from 1000 Mbps.
-- **Light on data** — short phases and hard byte caps (see below). A full test uses roughly 5–16 MB depending on link speed.
+- **Light on slow links, speed-adaptive on fast ones** — short phases and byte caps. Slow links stay on the small base caps (25 MB download, 8 MB upload); when the measured rate is high the budget grows so a full measurement window fits, up to a hard ceiling (500 MB download, 250 MB upload). A slow test uses ~5–33 MB; a gigabit test can use a few hundred MB (see the table below).
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 
 ## How it measures
@@ -28,8 +28,8 @@ All traffic goes from the phone over its own connection (Wi‑Fi or mobile data)
 | Phase | Endpoint | Method |
 |---|---|---|
 | Latency / jitter | `https://speed.cloudflare.com/__down?bytes=1000` | 1 warm-up probe discarded, then 6 fresh HTTPS requests timed to first byte. Jitter = mean absolute difference between consecutive samples. |
-| Download | `https://speed.cloudflare.com/__down?bytes=50000000` | 4 parallel streams, 600 ms warm-up excluded, 5 s measurement window, stops early after 25 MB transferred. |
-| Upload | `https://speed.cloudflare.com/__up` | Sequential fixed-length POSTs for 5 s (max 8 MB). A payload is counted only after the server confirms it with HTTP 200. Chunk size adapts between 16 KB and 1 MB to the link speed. |
+| Download | `https://speed.cloudflare.com/__down?bytes=50000000` | 4 parallel streams, 600 ms warm-up excluded (capped at 40 MB), measurement window up to 5 s. Starts with a 25 MB budget that grows with the measured rate to fit a 2 s window, hard ceiling 500 MB. |
+| Upload | `https://speed.cloudflare.com/__up` | Fixed-length POSTs confirmed with HTTP 200, 400 ms chunk-ramp warm-up excluded, window up to 5 s. One stream below 100 Mbps download, 4 parallel streams from 100 Mbps. Starts with an 8 MB budget that grows with the measured rate to fit a 2 s window, hard ceiling 250 MB. POST size adapts between 16 KB and 16 MB. |
 | Loaded latency | `https://speed.cloudflare.com/__down?bytes=1000` | During both the download and the upload window, a 1 KB probe is fired every ~150 ms (1.2 s timeout each) while the streams are active. Mean time to first byte is compared with the idle ping. |
 
 Server location is decided by Cloudflare's anycast routing (nearest edge to the carrier). The app does not pick a server; the `server` line in the result card shows the Cloudflare colo/city when available.
@@ -91,12 +91,28 @@ The detail line always reflects what limits the connection: very limited upload,
 | Setting | Value |
 |---|---|
 | Ping samples | 6 (+ 1 warm-up) |
-| Download window / warm-up / cap | 5 s / 0.6 s / 25 MB |
-| Upload window / cap | 5 s / 8 MB |
-| Parallel download streams | 4 |
+| Download window / warm-up | 5 s max / 0.6 s (40 MB cap) |
+| Download data budget | 25 MB base → rate × 2 s window → 500 MB ceiling |
+| Upload window / warm-up | 5 s max / 0.4 s (40 MB cap) |
+| Upload data budget | 8 MB base → rate × 2 s window → 250 MB ceiling |
+| Parallel streams | 4 download; 1 upload below 100 Mbps download, 4 upload from 100 Mbps |
 | Loaded-latency probes | 1 KB every ~150 ms during download and upload |
 | Live graph window | 12 s, ~5 samples/s during download |
-| Typical duration | ~12–15 s |
+| Typical duration | ~8–15 s |
+
+### Adaptive data budget
+
+| Link speed | Download data (approx.) | Upload data (approx.) |
+|---|---|---|
+| 10 Mbps | ~6 MB (5 s window) | ~3 MB (5 s window) |
+| 40 Mbps | ~25 MB | ~8 MB |
+| 100 Mbps | ~32 MB | ~28 MB |
+| 120 Mbps | ~39 MB | ~34 MB |
+| 500 Mbps | ~160 MB | ~135 MB |
+| 1 Gbps | ~290 MB | ~250 MB |
+| 2 Gbps and above | up to ~500 MB (shorter window) | up to ~250 MB (shorter window) |
+
+Above roughly 105 Mbps download / 34 Mbps upload the budget grows with the measured rate; below that the base caps apply unchanged. The ceilings bound the worst case on a very fast link.
 
 ## Building
 
