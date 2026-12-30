@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.3";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.4";
 
     // ---------- test profile: light, fast, data-efficient ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
     GaugeView gauge;
     GraphView graph;
     TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
-    TextView tvGraphCaption, tvDown, tvUp, tvPing, tvJitter;
+    TextView tvGraphCaption, tvDown, tvUp, tvDownUnit, tvUpUnit, tvPing, tvJitter;
     TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
     LinearLayout chipsRow, verdictBox, resCard;
     // signal quality scale (connection card) and bufferbloat grade scale (result card)
@@ -672,7 +672,7 @@ public class MainActivity extends Activity {
         resCard.addView(verdictBox);
 
         // 2x2 stat tiles
-        TextView[] h = new TextView[1];
+        TextView[] h = new TextView[2];
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
@@ -681,8 +681,10 @@ public class MainActivity extends Activity {
         row1.setLayoutParams(r1lp);
         row1.addView(tile("DOWNLOAD", "Mbps", C_GREEN, h, false));
         tvDown = h[0];
+        tvDownUnit = h[1];
         row1.addView(tile("UPLOAD", "Mbps", C_PURPLE, h, true));
         tvUp = h[0];
+        tvUpUnit = h[1];
         resCard.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -875,6 +877,7 @@ public class MainActivity extends Activity {
         cell.addView(valRow);
 
         holder[0] = value;
+        if (holder.length > 1) holder[1] = u;
         return cell;
     }
 
@@ -1224,6 +1227,8 @@ public class MainActivity extends Activity {
         valueAnims.clear();
         tvDown.setText("—");
         tvUp.setText("—");
+        tvDownUnit.setText("Mbps");
+        tvUpUnit.setText("Mbps");
         tvPing.setText("—");
         tvJitter.setText("—");
         tvDate.setText("Testing…");
@@ -1355,8 +1360,8 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    animateValue(tvDown, down, 2);
-                    animateValue(tvUp, up, 2);
+                    animateSpeed(tvDown, tvDownUnit, down);
+                    animateSpeed(tvUp, tvUpUnit, up);
                     animateValue(tvPing, pingAvg, 0);
                     animateValue(tvJitter, jitter, 0);
                     tvDate.setText(when);
@@ -1466,6 +1471,34 @@ public class MainActivity extends Activity {
                 doScroll.run();
             }
         }, 450);
+    }
+
+    /** Smooth count-up for a speed tile; shows Gbps from 1000 Mbps upward. */
+    private void animateSpeed(final TextView tv, final TextView unitTv, final double target) {
+        if (Double.isNaN(target)) {
+            tv.setText("—");
+            unitTv.setText("Mbps");
+            return;
+        }
+        unitTv.setText(target >= 1000.0 ? "Gbps" : "Mbps");
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, (float) target);
+        anim.setDuration(650);
+        anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                float v = (Float) animation.getAnimatedValue();
+                if (v >= 1000f) {
+                    tv.setText(String.format(Locale.US, "%.2f", v / 1000f));
+                    unitTv.setText("Gbps");
+                } else {
+                    tv.setText(String.format(Locale.US, "%.2f", v));
+                    unitTv.setText("Mbps");
+                }
+            }
+        });
+        valueAnims.add(anim);
+        anim.start();
     }
 
     /** Smooth count-up for a stat tile. */

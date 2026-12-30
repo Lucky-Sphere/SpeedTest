@@ -3,13 +3,13 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.3 (versionCode 4)
+- **Version:** 1.4 (versionCode 5)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
 
-- **Live speed dial** — animated gradient gauge (logarithmic 0–100 Mbps scale) that eases toward each reading; a comet circles the track while the first value of a phase is pending.
-- **Live throughput graph** — scrolling 12 s chart under the dial: green download trace, purple upload trace, gradient fill, pulsing live dot, auto-scaled axis. Drawn in memory only.
+- **Live speed dial** — animated gradient gauge on a logarithmic scale that widens for fast links: 0–100 Mbps, then 0–1 Gbps, then 0–10 Gbps as readings pass the current full scale. Values from 1000 Mbps are shown in Gbps. The arc eases toward each reading; a comet circles the track while the first value of a phase is pending.
+- **Live throughput graph** — scrolling 12 s chart under the dial: green download trace, purple upload trace, gradient fill, pulsing live dot, auto-scaled axis (labelled in Mbps, switching to Gbps from 1000 Mbps). Drawn in memory only.
 - **Connection mode detection** — header pill shows the active network: `MOBILE DATA`, `WI-FI`, `HOTSPOT`, `ETHERNET`, `VPN` or `OFFLINE`. The connection card adapts to the mode:
   - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
   - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
@@ -17,7 +17,7 @@ A native Android speed test for mobile and Wi‑Fi networks. Built as a single-a
 - **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
 - **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The result card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
-- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box with grade scale, date/time of the test, data used, and server location.
+- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box with grade scale, date/time of the test, data used, and server location. Download and upload tiles switch their unit to Gbps from 1000 Mbps.
 - **Light on data** — short phases and hard byte caps (see below). A full test uses roughly 5–16 MB depending on link speed.
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 

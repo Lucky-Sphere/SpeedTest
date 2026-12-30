@@ -207,7 +207,10 @@ public class GraphView extends View {
 
         // --- scale ---
         float yMax = Math.max(4f, niceCeil(maxMbps * 1.12f));
-        canvas.drawText(trimNum(yMax) + " Mbps", plotL + dp(2f), plotT - dp(4f), scalePaint);
+        String yLabel = yMax >= 1000f
+                ? trimNum(yMax / 1000f) + " Gbps"
+                : trimNum(yMax) + " Mbps";
+        canvas.drawText(yLabel, plotL + dp(2f), plotT - dp(4f), scalePaint);
 
         float nowSec = started ? elapsed() : 0f;
         long nowNs = System.nanoTime();

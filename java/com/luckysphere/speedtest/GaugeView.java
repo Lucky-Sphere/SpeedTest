@@ -14,7 +14,10 @@ import java.util.Locale;
 
 /**
  * Circular speed dial drawn with Canvas.
- * Value scale is logarithmic so both 0.5 Mbps and 90 Mbps are readable.
+ * Value scale is logarithmic so both 0.5 Mbps and 90 Mbps are readable, and it
+ * adapts upward for fast links: 0–100 Mbps, 0–1 Gbps, then 0–10 Gbps. A phase
+ * starts on the 100 Mbps scale and widens as soon as a reading passes the
+ * current full scale; values from 1000 Mbps are shown in Gbps.
  * The arc eases toward each new reading; while a phase is active but has no
  * reading yet, a comet travels around the track to signal activity.
  */
@@ -22,7 +25,19 @@ public class GaugeView extends View {
 
     private static final float START_ANGLE = 135f;   // bottom-left
     private static final float SWEEP = 270f;         // clockwise through the top to bottom-right
-    private static final double MAX_MBPS = 100.0;
+
+    /** Full-scale value (Mbps) of each dial range: 100 Mbps, 1 Gbps, 10 Gbps. */
+    private static final double[] SCALE_MAX = {100.0, 1000.0, 10000.0};
+    private static final double[][] SCALE_MARKS = {
+            {0.0, 1.0, 5.0, 25.0, 100.0},
+            {0.0, 1.0, 10.0, 100.0, 1000.0},
+            {0.0, 10.0, 100.0, 1000.0, 10000.0}
+    };
+    private static final String[][] SCALE_LABELS = {
+            {"0", "1", "5", "25", "100"},
+            {"0", "1", "10", "100", "1000"},
+            {"0", "10", "100", "1000", "10000"}
+    };
 
     private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -36,6 +51,7 @@ public class GaugeView extends View {
 
     private float targetValue = -1f;      // Mbps, negative = no reading
     private float shownValue = 0f;        // eased value currently drawn
+    private int scaleIndex = 0;           // index into SCALE_MAX; widens for fast readings
     private boolean animateValue = false;
     private String phase = "READY";
     private int accent1 = 0xFF34D399;
@@ -139,9 +155,20 @@ public class GaugeView extends View {
         this.accent2 = color2;
         if (mbps < 0f) {
             shownValue = 0f;
+            scaleIndex = 0;
             animateValue = false;
         } else {
-            if (phaseChanged) shownValue = 0f; // let the arc sweep up from zero for a new phase
+            if (phaseChanged) {
+                // let the arc sweep up from zero on the default scale for a new phase
+                shownValue = 0f;
+                scaleIndex = 0;
+            }
+            int needed = scaleFor(mbps);
+            if (needed > scaleIndex) {
+                // widen the dial (100 Mbps -> 1 Gbps -> 10 Gbps) and sweep up from zero again
+                scaleIndex = needed;
+                shownValue = 0f;
+            }
             animateValue = true;
         }
         lastFrameNs = 0L;
@@ -190,16 +217,17 @@ public class GaugeView extends View {
         trackPaint.setStrokeWidth(stroke);
         canvas.drawArc(oval, START_ANGLE, SWEEP, false, trackPaint);
 
-        // --- scale ticks (0, 1, 5, 25, 100 Mbps, log scale) ---
+        // --- scale ticks (log scale, labels in Mbps; widens to 1 Gbps / 10 Gbps) ---
         tickPaint.setStrokeWidth(dp(1.4f));
         tickTextPaint.setTextSize(dp(8.8f));
-        double[] marks = {0.0, 1.0, 5.0, 25.0, 100.0};
-        String[] labels = {"0", "1", "5", "25", "100"};
+        double scaleMax = SCALE_MAX[scaleIndex];
+        double[] marks = SCALE_MARKS[scaleIndex];
+        String[] labels = SCALE_LABELS[scaleIndex];
         float tickOuter = radius + stroke / 2f + dp(3);
         float tickInner = tickOuter + dp(4);
         float labelR = tickInner + dp(8.5f);
         for (int i = 0; i < marks.length; i++) {
-            double angRad = Math.toRadians(START_ANGLE + SWEEP * fraction(marks[i]));
+            double angRad = Math.toRadians(START_ANGLE + SWEEP * fraction(marks[i], scaleMax));
             float cos = (float) Math.cos(angRad);
             float sin = (float) Math.sin(angRad);
             canvas.drawLine(cx + cos * tickOuter, cy + sin * tickOuter,
@@ -214,7 +242,7 @@ public class GaugeView extends View {
 
         // --- value arc (eased) ---
         if (!waiting && shownValue > 0f && !phase.equals("PING")) {
-            float f = fraction(Math.min(shownValue, MAX_MBPS));
+            float f = fraction(Math.min(shownValue, scaleMax), scaleMax);
             float sweep = Math.max(SWEEP * f, 2.5f);
             arcPaint.setStrokeWidth(stroke);
             arcPaint.setShader(new LinearGradient(
@@ -273,13 +301,12 @@ public class GaugeView extends View {
         canvas.drawText(phase, cx, cy - dp(25), phasePaint);
 
         valuePaint.setTextSize(dp(42f));
+        boolean gbps = shownValue >= 1000f;
         String val;
         if (phase.equals("PING") || waiting) {
             val = "—";
-        } else if (shownValue >= 100f) {
-            val = String.format(Locale.US, "%.0f", shownValue);
         } else {
-            val = String.format(Locale.US, "%.2f", shownValue);
+            val = formatValue(shownValue, gbps);
         }
         canvas.drawText(val, cx, cy + dp(17), valuePaint);
 
@@ -287,6 +314,7 @@ public class GaugeView extends View {
         String unit;
         if (phase.equals("PING")) unit = "measuring latency";
         else if (phase.equals("READY")) unit = "Mbps · tap start";
+        else if (gbps) unit = "Gbps";
         else unit = "Mbps";
         canvas.drawText(unit, cx, cy + dp(38), unitPaint);
     }
@@ -295,9 +323,23 @@ public class GaugeView extends View {
         return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
 
-    private static float fraction(double mbps) {
+    /** Picks the smallest dial range (100 Mbps, 1 Gbps, 10 Gbps) that holds the reading. */
+    static int scaleFor(double mbps) {
+        if (mbps > 1000.0) return 2;
+        if (mbps > 100.0) return 1;
+        return 0;
+    }
+
+    /** Centre read-out: Gbps above 1000 Mbps, whole Mbps from 100, two decimals below. */
+    static String formatValue(float mbps, boolean gbps) {
+        if (gbps) return String.format(Locale.US, "%.2f", mbps / 1000f);
+        if (mbps >= 100f) return String.format(Locale.US, "%.0f", mbps);
+        return String.format(Locale.US, "%.2f", mbps);
+    }
+
+    static float fraction(double mbps, double scaleMax) {
         if (mbps <= 0) return 0f;
-        double f = Math.log10(1.0 + mbps) / Math.log10(1.0 + MAX_MBPS);
+        double f = Math.log10(1.0 + mbps) / Math.log10(1.0 + scaleMax);
         return (float) Math.max(0.0, Math.min(1.0, f));
     }
 }
