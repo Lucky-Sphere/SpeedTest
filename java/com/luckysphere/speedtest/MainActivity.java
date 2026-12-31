@@ -25,6 +25,8 @@ import android.telephony.CellSignalStrength;
 import android.telephony.CellSignalStrengthLte;
 import android.telephony.CellSignalStrengthNr;
 import android.telephony.SignalStrength;
+import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -48,6 +50,7 @@ import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -61,7 +64,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.9";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/2.0";
 
     // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -126,9 +129,9 @@ public class MainActivity extends Activity {
     TextView tvDownData, tvUpData;
     TextView tvBBGrade, tvBBLoaded, tvBBNote, tvVerdictMsg;
     LinearLayout chipsRow, verdictBox, lightsRow, resultsBox;
-    // signal quality scale (connection card), use-case lights and bufferbloat grade scale (test card)
-    LinearLayout signalBox;
-    TextView tvSignalCap, tvSignalVerdict;
+    // signal quality scale and SIM details (connection card), use-case lights and bufferbloat scale (test card)
+    LinearLayout signalBox, simBox, simRows;
+    TextView tvSignalCap, tvSignalVerdict, tvSimCap, tvSimBadge;
     final ScaleCell[] sigCells = new ScaleCell[5];
     final ScaleCell[] bbCells = new ScaleCell[6];
     final LightCell[] useCells = new LightCell[5];
@@ -143,6 +146,19 @@ public class MainActivity extends Activity {
     volatile String tetherDesc = "";
     volatile String cfColo = "";
 
+    /** One active SIM / eSIM subscription with its carrier, role, network and signal. */
+    static class SimInfo {
+        int slot = -1;
+        int subId = -1;
+        String carrier = "SIM";
+        String displayName = "";
+        boolean embedded = false;
+        boolean data = false, voice = false;
+        String typeName = "-";
+        String rsrp = "-";
+        int bars = -1;          // 1..5, -1 when unknown
+    }
+
     static class NetInfo {
         int mode = MODE_OFFLINE;
         String operator = "-";
@@ -155,6 +171,8 @@ public class MainActivity extends Activity {
         String rsrp = "-", rsrq = "-", snr = "-", band = "-", level = "-";
         boolean hasSignal = false;
         String wifiSsid = "", wifiStd = "", wifiBand = "", wifiLink = "", wifiRssi = "";
+        final List<SimInfo> sims = new ArrayList<>();
+        boolean dualSim = false;
 
         String modeName() {
             switch (mode) {
@@ -591,6 +609,37 @@ public class MainActivity extends Activity {
         tvNetSub = text(" ", 11.5f, C_MUTED, false);
         tvNetSub.setPadding(0, dp(6), 0, 0);
         netCard.addView(tvNetSub);
+
+        // SIM details: shown whenever one or more SIMs / eSIMs are active, with a DUAL SIM badge for 2+
+        simBox = new LinearLayout(this);
+        simBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams simLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        simLp.topMargin = dp(10);
+        simBox.setLayoutParams(simLp);
+        simBox.setVisibility(View.GONE);
+
+        LinearLayout simHead = new LinearLayout(this);
+        simHead.setOrientation(LinearLayout.HORIZONTAL);
+        simHead.setGravity(Gravity.CENTER_VERTICAL);
+        tvSimCap = text("SIM CARDS", 9.2f, C_DIM, true);
+        tvSimCap.setLetterSpacing(0.10f);
+        tvSimCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        simHead.addView(tvSimCap);
+        tvSimBadge = text("", 9.2f, C_MUTED, true);
+        tvSimBadge.setLetterSpacing(0.06f);
+        simHead.addView(tvSimBadge);
+        simBox.addView(simHead);
+
+        simRows = new LinearLayout(this);
+        simRows.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(6);
+        simRows.setLayoutParams(srLp);
+        simBox.addView(simRows);
+        netCard.addView(simBox);
+
         root.addView(netCard);
 
         // ---------- test card: status + date, download/upload/ping graphs, results ----------
@@ -942,9 +991,7 @@ public class MainActivity extends Activity {
         hero.addView(resultsBox);
         resetUseCaseLights();
 
-        root.addView(hero);
-
-        // ---------- start button + progress ----------
+        // ---------- start button + progress (between the connection card and the test/result card) ----------
         btnStart = new Button(this);
         btnStart.setText("START TEST");
         btnStart.setAllCaps(false);
@@ -954,6 +1001,7 @@ public class MainActivity extends Activity {
         btnStart.setBackground(startButtonBg());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        blp.bottomMargin = dp(12);
         btnStart.setLayoutParams(blp);
         btnStart.setStateListAnimator(null);
         btnStart.setOnClickListener(new View.OnClickListener() {
@@ -971,13 +1019,18 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
         plp.bottomMargin = dp(6);
         progress.setLayoutParams(plp);
-        progress.setVisibility(View.INVISIBLE);
+        progress.setVisibility(View.GONE);
+
+        root.addView(progress);
+        root.addView(btnStart);
+        root.addView(hero);
 
         scroll.addView(root);
 
         // Scroll area with a top fade over it, so nothing collides with the status bar.
-        FrameLayout content = new FrameLayout(this);
-        content.addView(scroll, new FrameLayout.LayoutParams(
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(C_BG_TOP);
+        frame.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         topScrim = new View(this);
@@ -986,32 +1039,14 @@ public class MainActivity extends Activity {
         GradientDrawable scrimBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{C_BG_TOP, C_BG_TOP, 0x000B1226});
         topScrim.setBackground(scrimBg);
-        content.addView(topScrim, new FrameLayout.LayoutParams(
+        frame.addView(topScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.TOP));
-
-        // Footer: START TEST button + progress line, in the layout flow below the scroll area,
-        // so scrolled-to-bottom content sits right on top of the button with no dead gap.
-        final LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setPadding(dp(16), dp(12), dp(16), dp(10));
-        footer.setBackgroundColor(C_BG_BOTTOM);
-        footer.addView(progress);
-        footer.addView(btnStart);
-
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(C_BG_BOTTOM);
-        page.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        page.addView(footer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                v.setPadding(0, bars.top, 0, 0);
-                footer.setPadding(dp(16), dp(12), dp(16), dp(10) + bars.bottom);
+                v.setPadding(0, bars.top, 0, bars.bottom + dp(6));
                 ViewGroup.LayoutParams lp = topScrim.getLayoutParams();
                 int h = bars.top + dp(16);
                 if (lp.height != h) {
@@ -1021,7 +1056,7 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             }
         });
-        setContentView(page);
+        setContentView(frame);
     }
 
 
@@ -1072,6 +1107,8 @@ public class MainActivity extends Activity {
 
         ni.hotspot = tetherActive;
         ni.hotspotDesc = tetherDesc;
+
+        collectSims(ni);
 
         if (ni.mode == MODE_WIFI) {
             collectWifi(ni);
@@ -1150,6 +1187,88 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
         return ni;
+    }
+
+    /** Reads every active SIM / eSIM subscription: carrier, slot, data/voice role, network and signal. */
+    private void collectSims(NetInfo ni) {
+        try {
+            SubscriptionManager sm = (SubscriptionManager) getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+            TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (sm == null) return;
+            List<SubscriptionInfo> subs = sm.getActiveSubscriptionInfoList();
+            if (subs == null || subs.isEmpty()) return;
+
+            int dataSub = SubscriptionManager.getDefaultDataSubscriptionId();
+            int voiceSub = SubscriptionManager.getDefaultVoiceSubscriptionId();
+            for (SubscriptionInfo s : subs) {
+                SimInfo si = new SimInfo();
+                try { si.subId = s.getSubscriptionId(); } catch (Throwable ignored) {}
+                try { si.slot = s.getSimSlotIndex(); } catch (Throwable ignored) {}
+                try { si.embedded = s.isEmbedded(); } catch (Throwable ignored) {}
+                String carrier = "";
+                try {
+                    CharSequence cn = s.getCarrierName();
+                    if (cn != null) carrier = cn.toString().trim();
+                } catch (Throwable ignored) {}
+                if (carrier.isEmpty()) {
+                    try {
+                        CharSequence dn = s.getDisplayName();
+                        if (dn != null) carrier = dn.toString().trim();
+                    } catch (Throwable ignored) {}
+                }
+                try {
+                    CharSequence dn = s.getDisplayName();
+                    if (dn != null) si.displayName = dn.toString().trim();
+                } catch (Throwable ignored) {}
+                si.carrier = carrier.isEmpty() ? "SIM" : carrier;
+                si.data = si.subId == dataSub;
+                si.voice = si.subId == voiceSub;
+
+                if (tm != null) {
+                    try {
+                        TelephonyManager stm = tm.createForSubscriptionId(si.subId);
+                        int type = stm.getDataNetworkType();
+                        if (type == TelephonyManager.NETWORK_TYPE_UNKNOWN) {
+                            try { type = stm.getNetworkType(); } catch (Throwable ignored) {}
+                        }
+                        si.typeName = typeName(type);
+                        applySimSignal(si, stm.getSignalStrength());
+                    } catch (Throwable ignored) {}
+                }
+                ni.sims.add(si);
+            }
+            Collections.sort(ni.sims, new Comparator<SimInfo>() {
+                @Override
+                public int compare(SimInfo a, SimInfo b) {
+                    int sa = a.slot < 0 ? 99 : a.slot;
+                    int sb = b.slot < 0 ? 99 : b.slot;
+                    return Integer.compare(sa, sb);
+                }
+            });
+            ni.dualSim = ni.sims.size() > 1;
+        } catch (Throwable ignored) {}
+    }
+
+    private static void applySimSignal(SimInfo si, SignalStrength ss) {
+        if (ss == null) return;
+        try {
+            for (CellSignalStrength c : ss.getCellSignalStrengths()) {
+                if (c instanceof CellSignalStrengthLte) {
+                    CellSignalStrengthLte s = (CellSignalStrengthLte) c;
+                    if (validRsrp(s.getRsrp())) si.rsrp = String.valueOf(s.getRsrp());
+                    int lv = s.getLevel();
+                    if (lv >= 0 && lv <= 4) si.bars = lv + 1;
+                    break;
+                }
+                if (c instanceof CellSignalStrengthNr) {
+                    CellSignalStrengthNr s = (CellSignalStrengthNr) c;
+                    if (validRsrp(s.getSsRsrp())) si.rsrp = String.valueOf(s.getSsRsrp());
+                    int lv = s.getLevel();
+                    if (lv >= 0 && lv <= 4) si.bars = lv + 1;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     @SuppressWarnings("deprecation")
@@ -1333,6 +1452,80 @@ public class MainActivity extends Activity {
             sub = "Connect to a network to run the test";
         }
         tvNetSub.setText(sub);
+        showSims(ni);
+    }
+
+    /** One detail tile per active SIM / eSIM; the default data line is highlighted. */
+    private void showSims(NetInfo ni) {
+        simRows.removeAllViews();
+        if (ni.sims.isEmpty()) {
+            simBox.setVisibility(View.GONE);
+            return;
+        }
+        simBox.setVisibility(View.VISIBLE);
+        if (ni.sims.size() > 1) {
+            tvSimCap.setText("SIM CARDS  ·  " + ni.sims.size() + " ACTIVE");
+            styleBadge(tvSimBadge, "DUAL SIM", C_AMBER, 9.2f, 8, 3);
+        } else {
+            tvSimCap.setText("SIM CARD");
+            styleBadge(tvSimBadge, "1 ACTIVE", C_MUTED, 9.2f, 8, 3);
+        }
+
+        for (int i = 0; i < ni.sims.size(); i++) {
+            SimInfo si = ni.sims.get(i);
+            String role;
+            int roleColor;
+            if (si.data) {
+                role = si.voice ? "DATA + VOICE" : "DATA";
+                roleColor = C_GREEN;
+            } else if (si.voice) {
+                role = "VOICE";
+                roleColor = C_CYAN;
+            } else {
+                role = "STANDBY";
+                roleColor = C_MUTED;
+            }
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+            GradientDrawable bg = round(si.data ? withAlpha(C_GREEN, 0x14) : 0x0FFFFFFF, 14f);
+            bg.setStroke(dp(1), si.data ? withAlpha(C_GREEN, 0x66) : 0x14FFFFFF);
+            row.setBackground(bg);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) rlp.topMargin = dp(6);
+            row.setLayoutParams(rlp);
+
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            String simName = si.slot >= 0
+                    ? "SIM " + (si.slot + 1) + "  ·  " + si.carrier
+                    : (si.embedded ? "eSIM  ·  " : "") + si.carrier;
+            TextView name = text(simName, 12.5f, si.data ? C_TEXT : C_SOFT, true);
+            name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(name);
+            TextView badge = text("", 8.8f, roleColor, true);
+            badge.setLetterSpacing(0.06f);
+            styleBadge(badge, role, roleColor, 8.8f, 7, 2);
+            top.addView(badge);
+            row.addView(top);
+
+            StringBuilder sb = new StringBuilder();
+            sb.append(si.embedded ? "eSIM" : "Physical SIM");
+            if (!"-".equals(si.typeName)) sb.append("  ·  ").append(si.typeName);
+            if (!"-".equals(si.rsrp)) sb.append("  ·  RSRP ").append(si.rsrp).append(" dBm");
+            if (si.bars > 0) sb.append("  ·  ").append(si.bars).append("/5 bars");
+            if ("-".equals(si.rsrp) && si.bars <= 0) sb.append("  ·  signal n/a");
+            TextView detail = text(sb.toString(), 10.5f, C_MUTED, false);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = dp(3);
+            detail.setLayoutParams(dlp);
+            row.addView(detail);
+            simRows.addView(row);
+        }
     }
 
     // =====================================================================
@@ -1541,7 +1734,7 @@ public class MainActivity extends Activity {
                             + (fColo.isEmpty() ? "" : "  ·  " + fColo)
                             + (fCity.isEmpty() ? "" : " (" + fCity + ")"));
 
-                    progress.setVisibility(View.INVISIBLE);
+                    progress.setVisibility(View.GONE);
                     btnStart.setEnabled(true);
                     btnStart.setAlpha(1f);
                     btnStart.setText("TEST AGAIN");
@@ -1559,7 +1752,7 @@ public class MainActivity extends Activity {
                     downGraph.finish();
                     upGraph.finish();
                     pingGraph.finish();
-                    progress.setVisibility(View.INVISIBLE);
+                    progress.setVisibility(View.GONE);
                     btnStart.setEnabled(true);
                     btnStart.setAlpha(1f);
                     btnStart.setText("TRY AGAIN");

@@ -3,20 +3,21 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.9 (versionCode 10)
+- **Version:** 2.0 (versionCode 11)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
 
 - **Live graphs** — three large, separate charts stacked in the test card: **download on top** (green), **upload in the middle** (purple), and **ping & jitter below** (ping in blue, jitter in amber on one combined chart, y-axis in ms). Each graph has its own timeline and auto-scaled y-axis (throughput charts in Mbps, switching to Gbps from 1000 Mbps), gradient fill, pulsing live dot, and live numeric read-outs in its header (speeds switch to Gbps from 1000 Mbps; ping and jitter in ms). Each chart runs during its phase, freezes at the end of that phase and then shows the whole phase. Drawn in memory only.
 - **Connection mode detection** — header pill shows the active network: `MOBILE DATA`, `WI-FI`, `HOTSPOT`, `ETHERNET`, `VPN` or `OFFLINE`. The connection card adapts to the mode:
-  - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
+  - **Mobile data** — operator, network type (for example LTE or 5G NR), RSRP, RSRQ, SNR/band chips, bars, data SIM.
   - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
   - **Hotspot / tethering** — on Android 16 (API 36+) the app listens to the public `TetheringManager` callback, so an active Wi‑Fi hotspot, USB or Bluetooth tether is flagged as `HOTSPOT` with the upstream connection still shown (e.g. LTE + signal). On older Android versions the app still reports the underlying mobile/Wi‑Fi/Ethernet link.
+- **Dual SIM / eSIM detection** — the connection card lists every active SIM subscription in a `SIM CARDS` section. With two or more active lines it is badged `DUAL SIM`; each tile shows the slot, carrier name, physical SIM or eSIM, network type (for example LTE or 5G NR), RSRP and signal bars, plus its role (`DATA`, `VOICE`, `DATA + VOICE` or `STANDBY`). The default data line is highlighted in green, and the section stays visible on Wi‑Fi as well.
 - **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
 - **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The test card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Use-case verdict lights** — instead of a text verdict, a row of five LED indicators shows at a glance how the connection handles **HD Video**, **Browsing**, **Social Media**, **Calls** and **Gaming**: green = *Smooth*, amber = *Fair*, red = *Poor*. Each light is worked out from the measured download/upload speed, idle ping, jitter and bufferbloat grade (see the table below). All lights stay dark until a test finishes.
-- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict lights, bufferbloat box with grade scale, a data-used box (download and upload MB for the test) and the server line stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer below the scroll area, so it is always reachable without scrolling and results scroll right up to it with no empty gap.
+- **One test card, button in between** — the screen reads top to bottom as **connection card → START TEST / TEST AGAIN button → result card**. The connection card holds the network info, signal scale and SIM details. The button sits between the two cards as a normal full-width button with the progress line above it. Below it, the test card holds status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict lights, bufferbloat box with grade scale, a data-used box (download and upload MB for the test) and the server line stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). When a test finishes the page glides down to the results; after scrolling back up, the button reads `TEST AGAIN`.
 - **Light on slow links, speed-adaptive on fast ones** — short phases and byte caps. Slow links stay on the small base caps (25 MB download, 8 MB upload); when the measured rate is high the budget grows so a full measurement window fits, up to a hard ceiling (500 MB download, 250 MB upload). A slow test uses ~5–33 MB; a gigabit test can use a few hundred MB (see the table below).
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 
@@ -149,7 +150,7 @@ Then open **LYL SpeedTest** from the app drawer. On first launch the app asks fo
 | `INTERNET` | Run the speed test |
 | `ACCESS_NETWORK_STATE` | Detect the active network type and, on Android 16+, receive hotspot/tethering state from `TetheringManager` |
 | `ACCESS_FINE_LOCATION` | Required by Android to read LTE/5G cell signal strength and band, and to read the connected Wi‑Fi SSID |
-| `READ_PHONE_STATE` | Required by Android to read the current data network type |
+| `READ_PHONE_STATE` | Required by Android to read the current data network type, the active SIM / eSIM subscriptions, their roles and per-SIM signal |
 
 If Location/Phone permissions are denied, the app still works; the signal chips simply show "Signal info unavailable" and the Wi‑Fi name falls back to "Wi‑Fi network".
 
@@ -157,7 +158,7 @@ If Location/Phone permissions are denied, the app still works; the signal chips 
 
 ```
 AndroidManifest.xml
-MainActivity.java     test engine, bufferbloat probes, use-case verdict logic, network/signal info, programmatic UI
+MainActivity.java     test engine, bufferbloat probes, use-case verdict logic, network/signal info, SIM/eSIM details, programmatic UI
 GraphView.java        live chart (single- or two-trace; instances for download, upload and ping & jitter)
 LedView.java          LED indicator light used by the use-case verdict lights
 TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
