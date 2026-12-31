@@ -3,7 +3,7 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.8 (versionCode 9)
+- **Version:** 1.9 (versionCode 10)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
@@ -16,7 +16,7 @@ A native Android speed test for mobile and Wi‑Fi networks. Built as a single-a
 - **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
 - **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The test card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Use-case verdict lights** — instead of a text verdict, a row of five LED indicators shows at a glance how the connection handles **HD Video**, **Browsing**, **Social Media**, **Calls** and **Gaming**: green = *Smooth*, amber = *Fair*, red = *Poor*. Each light is worked out from the measured download/upload speed, idle ping, jitter and bufferbloat grade (see the table below). All lights stay dark until a test finishes.
-- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict lights, bufferbloat box with grade scale, a data-used box (download and upload MB for the test) and the server line stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer at the bottom of the screen, so it is always reachable without scrolling.
+- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict lights, bufferbloat box with grade scale, a data-used box (download and upload MB for the test) and the server line stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer below the scroll area, so it is always reachable without scrolling and results scroll right up to it with no empty gap.
 - **Light on slow links, speed-adaptive on fast ones** — short phases and byte caps. Slow links stay on the small base caps (25 MB download, 8 MB upload); when the measured rate is high the budget grows so a full measurement window fits, up to a hard ceiling (500 MB download, 250 MB upload). A slow test uses ~5–33 MB; a gigabit test can use a few hundred MB (see the table below).
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 

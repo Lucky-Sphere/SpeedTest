@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.8";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.9";
 
     // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -500,7 +500,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(22), dp(16), dp(22));
+        root.setPadding(dp(16), dp(22), dp(16), dp(10));
 
         // ---------- header: title + active mode pill ----------
         LinearLayout header = new LinearLayout(this);
@@ -604,7 +604,7 @@ public class MainActivity extends Activity {
         hero.setBackground(heroBg);
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.bottomMargin = dp(12);
+        heroLp.bottomMargin = 0;
         hero.setLayoutParams(heroLp);
 
         LinearLayout topRow = new LinearLayout(this);
@@ -975,10 +975,9 @@ public class MainActivity extends Activity {
 
         scroll.addView(root);
 
-        // A top fade sits over the scrolling content so nothing collides with the status bar.
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(C_BG_TOP);
-        frame.addView(scroll, new FrameLayout.LayoutParams(
+        // Scroll area with a top fade over it, so nothing collides with the status bar.
+        FrameLayout content = new FrameLayout(this);
+        content.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         topScrim = new View(this);
@@ -987,26 +986,31 @@ public class MainActivity extends Activity {
         GradientDrawable scrimBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{C_BG_TOP, C_BG_TOP, 0x000B1226});
         topScrim.setBackground(scrimBg);
-        frame.addView(topScrim, new FrameLayout.LayoutParams(
+        content.addView(topScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.TOP));
 
-        // Fixed footer: START TEST button + progress line, always visible above the scroll.
+        // Footer: START TEST button + progress line, in the layout flow below the scroll area,
+        // so scrolled-to-bottom content sits right on top of the button with no dead gap.
         final LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.VERTICAL);
         footer.setPadding(dp(16), dp(12), dp(16), dp(10));
-        GradientDrawable footBg = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{C_BG_BOTTOM, C_BG_BOTTOM, 0x000B1226});
-        footer.setBackground(footBg);
+        footer.setBackgroundColor(C_BG_BOTTOM);
         footer.addView(progress);
         footer.addView(btnStart);
-        frame.addView(footer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(C_BG_BOTTOM);
+        page.addView(content, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        page.addView(footer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                v.setPadding(0, bars.top, 0, bars.bottom + dp(98));
+                v.setPadding(0, bars.top, 0, 0);
                 footer.setPadding(dp(16), dp(12), dp(16), dp(10) + bars.bottom);
                 ViewGroup.LayoutParams lp = topScrim.getLayoutParams();
                 int h = bars.top + dp(16);
@@ -1017,7 +1021,7 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             }
         });
-        setContentView(frame);
+        setContentView(page);
     }
 
 

@@ -19,7 +19,7 @@ if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
 Write-Host '[2/7] aapt2 link'
 & "$bt\aapt2.exe" link -o "$build\app-unsigned.apk" -I $jar --manifest "$proj\AndroidManifest.xml" `
     -R "$build\res.zip" --java "$build\gen" --auto-add-overlay `
-    --min-sdk-version 30 --target-sdk-version 36 --version-code 9 --version-name 1.8
+    --min-sdk-version 30 --target-sdk-version 36 --version-code 10 --version-name 1.9
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 Write-Host '[3/7] javac'
