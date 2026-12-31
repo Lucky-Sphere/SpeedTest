@@ -1,7 +1,6 @@
 package com.luckysphere.speedtest;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -62,7 +61,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.6";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.7";
 
     // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -120,11 +119,12 @@ public class MainActivity extends Activity {
 
     // ---------- UI ----------
     ScrollView scroll;
-    GraphView downGraph, upGraph;
+    LinearLayout heroCard;
+    GraphView downGraph, upGraph, pingGraph;
     TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
-    TextView tvDownLive, tvUpLive, tvDown, tvUp, tvDownUnit, tvUpUnit, tvPing, tvJitter;
+    TextView tvDownLive, tvUpLive, tvPingLive, tvJitterLive;
     TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
-    LinearLayout chipsRow, verdictBox, resCard;
+    LinearLayout chipsRow, verdictBox, resultsBox;
     // signal quality scale (connection card) and bufferbloat grade scale (result card)
     LinearLayout signalBox;
     TextView tvSignalCap, tvSignalVerdict;
@@ -134,7 +134,6 @@ public class MainActivity extends Activity {
     Button btnStart;
     ProgressBar progress;
     volatile boolean testing = false;
-    final List<ValueAnimator> valueAnims = new ArrayList<>();
 
     // ---------- live tethering state (from TetherMonitor on API 36+) ----------
     TetherMonitor tetherMonitor;
@@ -560,10 +559,11 @@ public class MainActivity extends Activity {
         netCard.addView(tvNetSub);
         root.addView(netCard);
 
-        // ---------- hero card: status, download graph, upload graph ----------
+        // ---------- test card: status + date, download/upload/ping graphs, results ----------
         LinearLayout hero = new LinearLayout(this);
+        heroCard = hero;
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setPadding(dp(14), dp(12), dp(14), dp(12));
+        hero.setPadding(dp(14), dp(12), dp(14), dp(14));
         GradientDrawable heroBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF141F38, 0xFF0F182B});
         heroBg.setCornerRadius(dp(28));
         heroBg.setStroke(dp(1), 0x26FFFFFF);
@@ -573,11 +573,22 @@ public class MainActivity extends Activity {
         heroLp.bottomMargin = dp(12);
         hero.setLayoutParams(heroLp);
 
-        tvStatus = text("Tap START TEST", 13f, C_MUTED, false);
-        tvStatus.setGravity(Gravity.CENTER);
-        tvStatus.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        hero.addView(tvStatus);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trlp.bottomMargin = dp(2);
+        topRow.setLayoutParams(trlp);
+
+        tvStatus = text("Tap START TEST", 12.5f, C_MUTED, false);
+        tvStatus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topRow.addView(tvStatus);
+
+        tvDate = text("Not tested yet", 11.5f, C_DIM, false);
+        tvDate.setGravity(Gravity.END);
+        topRow.addView(tvDate);
+        hero.addView(topRow);
 
         // download graph (top)
         LinearLayout downHead = new LinearLayout(this);
@@ -631,67 +642,50 @@ public class MainActivity extends Activity {
         upGraph.setLayoutParams(uglp);
         hero.addView(upGraph);
 
-        root.addView(hero);
-
-        // ---------- start button + progress ----------
-        btnStart = new Button(this);
-        btnStart.setText("START TEST");
-        btnStart.setAllCaps(false);
-        btnStart.setTextSize(16.5f);
-        btnStart.setTextColor(0xFF04170F);
-        btnStart.setTypeface(Typeface.DEFAULT_BOLD);
-        btnStart.setBackground(startButtonBg());
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
-        blp.bottomMargin = dp(6);
-        btnStart.setLayoutParams(blp);
-        btnStart.setStateListAnimator(null);
-        btnStart.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (testing) return;
-                v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-                startTest();
-            }
-        });
-        root.addView(btnStart);
-
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true);
-        progress.setIndeterminateTintList(ColorStateList.valueOf(C_GREEN));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
-        plp.bottomMargin = dp(8);
-        progress.setLayoutParams(plp);
-        progress.setVisibility(View.INVISIBLE);
-        root.addView(progress);
-
-        // ---------- result card ----------
-        resCard = card();
-        resCard.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout resHead = new LinearLayout(this);
-        resHead.setOrientation(LinearLayout.HORIZONTAL);
-        resHead.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(
+        // ping + jitter graph (below upload)
+        LinearLayout pingHead = new LinearLayout(this);
+        pingHead.setOrientation(LinearLayout.HORIZONTAL);
+        pingHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rhlp.bottomMargin = dp(10);
-        resHead.setLayoutParams(rhlp);
+        phlp.topMargin = dp(14);
+        pingHead.setLayoutParams(phlp);
+        pingHead.addView(dotView(C_BLUE, 8));
+        TextView pingLabel = text("PING & JITTER", 11f, C_BLUE, true);
+        pingLabel.setLetterSpacing(0.14f);
+        pingLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pingHead.addView(pingLabel);
+        tvPingLive = text("—", 14f, C_BLUE, true);
+        pingHead.addView(tvPingLive);
+        pingHead.addView(text("  ·  ", 14f, C_DIM, true));
+        tvJitterLive = text("—", 14f, C_AMBER, true);
+        pingHead.addView(tvJitterLive);
+        hero.addView(pingHead);
 
-        TextView resLabel = sectionLabel("RESULT", C_GREEN);
-        resLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        resHead.addView(resLabel);
+        pingGraph = new GraphView(this);
+        pingGraph.setPlaceholder("Ping and jitter appear here");
+        pingGraph.setUnit("ms");
+        LinearLayout.LayoutParams pglp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(132));
+        pglp.topMargin = dp(4);
+        pingGraph.setLayoutParams(pglp);
+        hero.addView(pingGraph);
 
-        tvDate = text("Not tested yet", 11.5f, C_MUTED, false);
-        tvDate.setGravity(Gravity.END);
-        resHead.addView(tvDate);
-        resCard.addView(resHead);
+        // ---------- results (inside the test card, below the graphs; shown after a test) ----------
+        resultsBox = new LinearLayout(this);
+        resultsBox.setOrientation(LinearLayout.VERTICAL);
+        resultsBox.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        resultsBox.setVisibility(View.GONE);
 
-        // verdict banner
         verdictBox = new LinearLayout(this);
         verdictBox.setOrientation(LinearLayout.VERTICAL);
         verdictBox.setPadding(dp(13), dp(11), dp(13), dp(12));
         verdictBox.setBackground(tintedBox(C_MUTED, 18f));
+        LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vblp.topMargin = dp(16);
+        verdictBox.setLayoutParams(vblp);
 
         tvVerdictTitle = text("Not tested yet", 14.5f, C_SOFT, true);
         verdictBox.addView(tvVerdictTitle);
@@ -703,55 +697,22 @@ public class MainActivity extends Activity {
         vdlp.topMargin = dp(4);
         tvVerdictDetail.setLayoutParams(vdlp);
         verdictBox.addView(tvVerdictDetail);
-        resCard.addView(verdictBox);
+        resultsBox.addView(verdictBox);
 
-        // 2x2 stat tiles
-        TextView[] h = new TextView[2];
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r1lp.topMargin = dp(10);
-        row1.setLayoutParams(r1lp);
-        row1.addView(tile("DOWNLOAD", "Mbps", C_GREEN, h, false));
-        tvDown = h[0];
-        tvDownUnit = h[1];
-        row1.addView(tile("UPLOAD", "Mbps", C_PURPLE, h, true));
-        tvUp = h[0];
-        tvUpUnit = h[1];
-        resCard.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r2lp.topMargin = dp(8);
-        row2.setLayoutParams(r2lp);
-        row2.addView(tile("PING", "ms", C_BLUE, h, false));
-        tvPing = h[0];
-        row2.addView(tile("JITTER", "ms", C_AMBER, h, true));
-        tvJitter = h[0];
-        resCard.addView(row2);
-
-        // bufferbloat row
+        // bufferbloat box
         LinearLayout bbBox = new LinearLayout(this);
         bbBox.setOrientation(LinearLayout.VERTICAL);
         bbBox.setPadding(dp(13), dp(11), dp(13), dp(11));
         bbBox.setBackground(glass(C_TILE, 18f));
         LinearLayout.LayoutParams bblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bblp.topMargin = dp(8);
+        bblp.topMargin = dp(10);
         bbBox.setLayoutParams(bblp);
 
         LinearLayout bbHead = new LinearLayout(this);
         bbHead.setOrientation(LinearLayout.HORIZONTAL);
         bbHead.setGravity(Gravity.CENTER_VERTICAL);
-        View dot = new View(this);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dotLp.rightMargin = dp(6);
-        dot.setLayoutParams(dotLp);
-        dot.setBackground(round(C_AMBER, 50f));
-        bbHead.addView(dot);
+        bbHead.addView(dotView(C_AMBER, 6));
         TextView bbCap = text("BUFFERBLOAT", 10.5f, C_AMBER, true);
         bbCap.setLetterSpacing(0.12f);
         bbCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -822,17 +783,48 @@ public class MainActivity extends Activity {
         bbWorst.setGravity(Gravity.END);
         bbFoot.addView(bbWorst);
         bbBox.addView(bbFoot);
-
-        resCard.addView(bbBox);
+        resultsBox.addView(bbBox);
 
         tvData = text("Data used   ↓ —   ↑ —", 12f, C_SOFT, false);
         tvData.setPadding(0, dp(11), 0, 0);
-        resCard.addView(tvData);
+        resultsBox.addView(tvData);
 
         tvServer = text("Server   speed.cloudflare.com", 11.3f, C_DIM, false);
         tvServer.setPadding(0, dp(3), 0, 0);
-        resCard.addView(tvServer);
-        root.addView(resCard);
+        resultsBox.addView(tvServer);
+
+        hero.addView(resultsBox);
+
+        root.addView(hero);
+
+        // ---------- start button + progress ----------
+        btnStart = new Button(this);
+        btnStart.setText("START TEST");
+        btnStart.setAllCaps(false);
+        btnStart.setTextSize(16.5f);
+        btnStart.setTextColor(0xFF04170F);
+        btnStart.setTypeface(Typeface.DEFAULT_BOLD);
+        btnStart.setBackground(startButtonBg());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        btnStart.setLayoutParams(blp);
+        btnStart.setStateListAnimator(null);
+        btnStart.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (testing) return;
+                v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                startTest();
+            }
+        });
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(C_GREEN));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        plp.bottomMargin = dp(6);
+        progress.setLayoutParams(plp);
+        progress.setVisibility(View.INVISIBLE);
 
         scroll.addView(root);
 
@@ -851,11 +843,24 @@ public class MainActivity extends Activity {
         frame.addView(topScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.TOP));
 
+        // Fixed footer: START TEST button + progress line, always visible above the scroll.
+        final LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(16), dp(12), dp(16), dp(10));
+        GradientDrawable footBg = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{C_BG_BOTTOM, C_BG_BOTTOM, 0x000B1226});
+        footer.setBackground(footBg);
+        footer.addView(progress);
+        footer.addView(btnStart);
+        frame.addView(footer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
         scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                v.setPadding(0, bars.top, 0, bars.bottom);
+                v.setPadding(0, bars.top, 0, bars.bottom + dp(98));
+                footer.setPadding(dp(16), dp(12), dp(16), dp(10) + bars.bottom);
                 ViewGroup.LayoutParams lp = topScrim.getLayoutParams();
                 int h = bars.top + dp(16);
                 if (lp.height != h) {
@@ -868,52 +873,6 @@ public class MainActivity extends Activity {
         setContentView(frame);
     }
 
-    /** modern stat tile; writes its value TextView into holder[0] */
-    private LinearLayout tile(String caption, String unit, int accent, TextView[] holder, boolean second) {
-        LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setPadding(dp(12), dp(10), dp(12), dp(10));
-        cell.setBackground(glass(C_TILE, 18f));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        if (second) lp.leftMargin = dp(8);
-        cell.setLayoutParams(lp);
-
-        LinearLayout capRow = new LinearLayout(this);
-        capRow.setOrientation(LinearLayout.HORIZONTAL);
-        capRow.setGravity(Gravity.CENTER_VERTICAL);
-        View dot = new View(this);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dotLp.rightMargin = dp(6);
-        dot.setLayoutParams(dotLp);
-        dot.setBackground(round(accent, 50f));
-        capRow.addView(dot);
-        TextView cap = text(caption, 10f, accent, true);
-        cap.setLetterSpacing(0.12f);
-        capRow.addView(cap);
-        cell.addView(capRow);
-
-        LinearLayout valRow = new LinearLayout(this);
-        valRow.setOrientation(LinearLayout.HORIZONTAL);
-        valRow.setBaselineAligned(true);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vlp.topMargin = dp(5);
-        valRow.setLayoutParams(vlp);
-
-        TextView value = text("—", 27f, C_TEXT, true);
-        valRow.addView(value);
-        TextView u = text(unit, 11f, C_MUTED, false);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.leftMargin = dp(4);
-        u.setLayoutParams(ulp);
-        valRow.addView(u);
-        cell.addView(valRow);
-
-        holder[0] = value;
-        if (holder.length > 1) holder[1] = u;
-        return cell;
-    }
 
     // =====================================================================
     // Network / signal info
@@ -1241,15 +1200,18 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Live speed read-out next to a graph header; Gbps from 1000 Mbps upward. */
-    private void liveSpeedFromThread(final TextView tv, final float mbps) {
-        final String s = fmtLive(mbps);
+    private void setTextFromThread(final TextView tv, final String s) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 tv.setText(s);
             }
         });
+    }
+
+    /** Live speed read-out next to a graph header; Gbps from 1000 Mbps upward. */
+    private void liveSpeedFromThread(final TextView tv, final float mbps) {
+        setTextFromThread(tv, fmtLive(mbps));
     }
 
     private static String fmtLive(double mbps) {
@@ -1269,14 +1231,6 @@ public class MainActivity extends Activity {
         btnStart.setAlpha(0.6f);
         btnStart.setText("TESTING…");
         progress.setVisibility(View.VISIBLE);
-        for (ValueAnimator a : valueAnims) a.cancel();
-        valueAnims.clear();
-        tvDown.setText("—");
-        tvUp.setText("—");
-        tvDownUnit.setText("Mbps");
-        tvUpUnit.setText("Mbps");
-        tvPing.setText("—");
-        tvJitter.setText("—");
         tvDate.setText("Testing…");
         tvData.setText("Data used   ↓ —   ↑ —");
         tvServer.setText("Server   speed.cloudflare.com");
@@ -1287,12 +1241,16 @@ public class MainActivity extends Activity {
         tvBBNote.setTextColor(C_MUTED);
         showBufferGrade("");
         setVerdict("Testing…", "Measuring speed, latency, bufferbloat and loaded latency.", C_CYAN);
+        resultsBox.setVisibility(View.GONE);
         downGraph.reset();
         upGraph.reset();
+        pingGraph.reset();
         tvDownLive.setText("—");
         tvUpLive.setText("—");
+        tvPingLive.setText("—");
+        tvJitterLive.setText("—");
         cfColo = "";
-        // bring the live graphs back into view when retesting from the result card
+        // bring the live graphs back into view when retesting
         scroll.post(new Runnable() {
             @Override
             public void run() {
@@ -1397,14 +1355,12 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    animateSpeed(tvDown, tvDownUnit, down);
-                    animateSpeed(tvUp, tvUpUnit, up);
-                    animateValue(tvPing, pingAvg, 0);
-                    animateValue(tvJitter, jitter, 0);
                     tvDate.setText(when);
 
                     tvDownLive.setText(fmtSpeed(down));
                     tvUpLive.setText(fmtSpeed(up));
+                    tvPingLive.setText(Double.isNaN(pingAvg) ? "—" : Math.round(pingAvg) + " ms");
+                    tvJitterLive.setText(Double.isNaN(jitter) ? "—" : Math.round(jitter) + " ms");
 
                     // bufferbloat row
                     if (fGrade.isEmpty()) {
@@ -1419,6 +1375,9 @@ public class MainActivity extends Activity {
                             + "   ↑ " + fmtLoaded(loadedUp, upR.loaded.timeouts));
                     tvBBNote.setText(fBbNote);
                     showBufferGrade(fGrade);
+
+                    // reveal the results block below the graphs
+                    resultsBox.setVisibility(View.VISIBLE);
 
                     // verdict banner with a soft entrance
                     verdictBox.setAlpha(0f);
@@ -1443,7 +1402,7 @@ public class MainActivity extends Activity {
                     tvStatus.setText("Test complete");
                     btnStart.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
                     testing = false;
-                    // glide down to the result card once it has re-laid out with the new text
+                    // glide down to the results inside the test card once it has re-laid out
                     scrollToResultAfterLayout();
                 }
             });
@@ -1453,6 +1412,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     downGraph.finish();
                     upGraph.finish();
+                    pingGraph.finish();
                     progress.setVisibility(View.INVISIBLE);
                     btnStart.setEnabled(true);
                     btnStart.setAlpha(1f);
@@ -1462,7 +1422,9 @@ public class MainActivity extends Activity {
                     tvVerdictTitle.setTextColor(C_RED);
                     tvVerdictDetail.setText("The test could not complete. Check your connection and try again.");
                     verdictBox.setBackground(tintedBox(C_RED, 18f));
+                    resultsBox.setVisibility(View.VISIBLE);
                     testing = false;
+                    scrollToResultAfterLayout();
                 }
             });
         }
@@ -1471,20 +1433,20 @@ public class MainActivity extends Activity {
     View.OnLayoutChangeListener resultScrollListener;
 
     /**
-     * Glides to the bottom of the page once the result card has re-laid out with the new
-     * verdict, tiles, bufferbloat scale, etc. The card grows during the layout pass, so keep
+     * Glides to the results at the bottom of the test card once it has re-laid out with the
+     * new verdict, bufferbloat scale, etc. The card grows during the layout pass, so keep
      * re-targeting the bottom on every layout change for a short settling window.
      */
     private void scrollToResultAfterLayout() {
         if (resultScrollListener != null) {
-            resCard.removeOnLayoutChangeListener(resultScrollListener);
+            heroCard.removeOnLayoutChangeListener(resultScrollListener);
             resultScrollListener = null;
         }
         final Runnable doScroll = new Runnable() {
             @Override
             public void run() {
                 // any value past the content bottom is clamped to the maximum scroll
-                scroll.smoothScrollTo(0, resCard.getBottom() + dp(30));
+                scroll.smoothScrollTo(0, heroCard.getBottom() + dp(200));
             }
         };
         final View.OnLayoutChangeListener l = new View.OnLayoutChangeListener() {
@@ -1495,13 +1457,13 @@ public class MainActivity extends Activity {
             }
         };
         resultScrollListener = l;
-        resCard.addOnLayoutChangeListener(l);
+        heroCard.addOnLayoutChangeListener(l);
         scroll.post(doScroll);
         scroll.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (resultScrollListener == l) {
-                    resCard.removeOnLayoutChangeListener(l);
+                    heroCard.removeOnLayoutChangeListener(l);
                     resultScrollListener = null;
                 }
                 doScroll.run();
@@ -1509,54 +1471,6 @@ public class MainActivity extends Activity {
         }, 450);
     }
 
-    /** Smooth count-up for a speed tile; shows Gbps from 1000 Mbps upward. */
-    private void animateSpeed(final TextView tv, final TextView unitTv, final double target) {
-        if (Double.isNaN(target)) {
-            tv.setText("—");
-            unitTv.setText("Mbps");
-            return;
-        }
-        unitTv.setText(target >= 1000.0 ? "Gbps" : "Mbps");
-        ValueAnimator anim = ValueAnimator.ofFloat(0f, (float) target);
-        anim.setDuration(650);
-        anim.setInterpolator(new DecelerateInterpolator(1.6f));
-        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator animation) {
-                float v = (Float) animation.getAnimatedValue();
-                if (v >= 1000f) {
-                    tv.setText(String.format(Locale.US, "%.2f", v / 1000f));
-                    unitTv.setText("Gbps");
-                } else {
-                    tv.setText(String.format(Locale.US, "%.2f", v));
-                    unitTv.setText("Mbps");
-                }
-            }
-        });
-        valueAnims.add(anim);
-        anim.start();
-    }
-
-    /** Smooth count-up for a stat tile. */
-    private void animateValue(final TextView tv, final double target, final int decimals) {
-        if (Double.isNaN(target)) {
-            tv.setText("—");
-            return;
-        }
-        ValueAnimator anim = ValueAnimator.ofFloat(0f, (float) target);
-        anim.setDuration(650);
-        anim.setInterpolator(new DecelerateInterpolator(1.6f));
-        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator animation) {
-                float v = (Float) animation.getAnimatedValue();
-                if (decimals == 0) tv.setText(String.valueOf(Math.round(v)));
-                else tv.setText(String.format(Locale.US, "%.2f", v));
-            }
-        });
-        valueAnims.add(anim);
-        anim.start();
-    }
 
     private static class Counter {
         final AtomicLong bytes = new AtomicLong();
@@ -1703,6 +1617,7 @@ public class MainActivity extends Activity {
             c.disconnect();
         } catch (Throwable ignored) {}
 
+        pingGraph.begin(C_BLUE, C_AMBER);
         double[] samples = new double[PING_SAMPLES];
         int n = 0, attempts = 0;
         while (n < PING_SAMPLES && attempts < PING_SAMPLES + 3) {
@@ -1722,12 +1637,27 @@ public class MainActivity extends Activity {
                 in.read();
                 long t1 = System.nanoTime();
                 in.close();
-                samples[n++] = (t1 - t0) / 1e6;
+                double ms = (t1 - t0) / 1e6;
+                samples[n++] = ms;
+                // live graph: ping sample (blue) and the running jitter (amber)
+                pingGraph.add((float) ms);
+                double runAvg = 0;
+                for (int i = 0; i < n; i++) runAvg += samples[i];
+                runAvg /= n;
+                setTextFromThread(tvPingLive, Math.round(runAvg) + " ms");
+                if (n > 1) {
+                    double runJit = 0;
+                    for (int i = 1; i < n; i++) runJit += Math.abs(samples[i] - samples[i - 1]);
+                    runJit /= (n - 1);
+                    pingGraph.add2((float) runJit);
+                    setTextFromThread(tvJitterLive, Math.round(runJit) + " ms");
+                }
             } catch (Throwable ignored) {
             } finally {
                 if (c != null) c.disconnect();
             }
         }
+        pingGraph.finish();
         if (n == 0) return null;
         double sum = 0;
         for (int i = 0; i < n; i++) sum += samples[i];
@@ -1939,8 +1869,8 @@ public class MainActivity extends Activity {
         probe.start();
 
         long lastT = t0;
-        long[] ringT = new long[4];
-        long[] ringB = new long[4];
+        long[] ringT = new long[8];
+        long[] ringB = new long[8];
         int ringN = 0;
         while (true) {
             sleepQuiet(40);
@@ -1951,12 +1881,12 @@ public class MainActivity extends Activity {
 
             if (now - lastT >= 190000000L) {
                 // Socket writes arrive in bursts (one big POST per stream), so plot the
-                // rate over the last ~3 intervals (~0.6 s) to keep the curve readable.
-                ringT[ringN & 3] = now;
-                ringB[ringN & 3] = total;
+                // rate over the last ~4 intervals (~0.75 s) to keep the curve readable.
+                ringT[ringN & 7] = now;
+                ringB[ringN & 7] = total;
                 ringN++;
-                if (ringN >= 3) {
-                    int j = (ringN - 3) & 3;
+                if (ringN >= 4) {
+                    int j = (ringN - 4) & 7;
                     long db = total - ringB[j];
                     double dt = Math.max((now - ringT[j]) / 1e9, 0.001);
                     upGraph.add((float) (db * 8.0 / dt / 1e6));

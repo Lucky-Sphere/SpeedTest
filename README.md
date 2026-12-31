@@ -3,20 +3,20 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.6 (versionCode 7)
+- **Version:** 1.7 (versionCode 8)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
 
-- **Live throughput graphs** — two large, separate charts in the main card: **download on top** (green) and **upload below** (purple). Each graph has its own timeline and auto-scaled y-axis (labelled in Mbps, switching to Gbps from 1000 Mbps), gradient fill, pulsing live dot, and a live numeric read-out in its header (also switching to Gbps from 1000 Mbps). The download chart runs during the download phase and the upload chart during the upload phase; each freezes at the end of its phase and then shows the whole phase. Drawn in memory only.
+- **Live graphs** — three large, separate charts stacked in the test card: **download on top** (green), **upload in the middle** (purple), and **ping & jitter below** (ping in blue, jitter in amber on one combined chart, y-axis in ms). Each graph has its own timeline and auto-scaled y-axis (throughput charts in Mbps, switching to Gbps from 1000 Mbps), gradient fill, pulsing live dot, and live numeric read-outs in its header (speeds switch to Gbps from 1000 Mbps; ping and jitter in ms). Each chart runs during its phase, freezes at the end of that phase and then shows the whole phase. Drawn in memory only.
 - **Connection mode detection** — header pill shows the active network: `MOBILE DATA`, `WI-FI`, `HOTSPOT`, `ETHERNET`, `VPN` or `OFFLINE`. The connection card adapts to the mode:
   - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
   - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
   - **Hotspot / tethering** — on Android 16 (API 36+) the app listens to the public `TetheringManager` callback, so an active Wi‑Fi hotspot, USB or Bluetooth tether is flagged as `HOTSPOT` with the upstream connection still shown (e.g. LTE + signal). On older Android versions the app still reports the underlying mobile/Wi‑Fi/Ethernet link.
 - **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
-- **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The result card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
+- **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The test card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
 - **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
-- **Result card** — Download, Upload, Ping, Jitter, verdict, bufferbloat box with grade scale, date/time of the test, data used, and server location. Download and upload tiles switch their unit to Gbps from 1000 Mbps.
+- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict banner, bufferbloat box with grade scale, data used and server location stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer at the bottom of the screen, so it is always reachable without scrolling.
 - **Light on slow links, speed-adaptive on fast ones** — short phases and byte caps. Slow links stay on the small base caps (25 MB download, 8 MB upload); when the measured rate is high the budget grows so a full measurement window fits, up to a hard ceiling (500 MB download, 250 MB upload). A slow test uses ~5–33 MB; a gigabit test can use a few hundred MB (see the table below).
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 
@@ -26,12 +26,12 @@ All traffic goes from the phone over its own connection (Wi‑Fi or mobile data)
 
 | Phase | Endpoint | Method |
 |---|---|---|
-| Latency / jitter | `https://speed.cloudflare.com/__down?bytes=1000` | 1 warm-up probe discarded, then 6 fresh HTTPS requests timed to first byte. Jitter = mean absolute difference between consecutive samples. |
+| Latency / jitter | `https://speed.cloudflare.com/__down?bytes=1000` | 1 warm-up probe discarded, then 6 fresh HTTPS requests timed to first byte. Jitter = mean absolute difference between consecutive samples. Each sample and the running jitter are plotted live on the ping & jitter graph. |
 | Download | `https://speed.cloudflare.com/__down?bytes=50000000` | 4 parallel streams, 600 ms warm-up excluded (capped at 40 MB), measurement window up to 5 s. Starts with a 25 MB budget that grows with the measured rate to fit a 2 s window, hard ceiling 500 MB. |
 | Upload | `https://speed.cloudflare.com/__up` | Fixed-length POSTs confirmed with HTTP 200, 400 ms chunk-ramp warm-up excluded, window up to 5 s. One stream below 100 Mbps download, 4 parallel streams from 100 Mbps. Starts with an 8 MB budget that grows with the measured rate to fit a 2 s window, hard ceiling 250 MB. POST size adapts between 16 KB and 16 MB. |
 | Loaded latency | `https://speed.cloudflare.com/__down?bytes=1000` | During both the download and the upload window, a 1 KB probe is fired every ~150 ms (1.2 s timeout each) while the streams are active. Mean time to first byte is compared with the idle ping. |
 
-Server location is decided by Cloudflare's anycast routing (nearest edge to the carrier). The app does not pick a server; the `server` line in the result card shows the Cloudflare colo/city when available.
+Server location is decided by Cloudflare's anycast routing (nearest edge to the carrier). The app does not pick a server; the `server` line in the test card shows the Cloudflare colo/city when available.
 
 ### Bufferbloat grading
 
@@ -96,7 +96,7 @@ The detail line always reflects what limits the connection: very limited upload,
 | Upload data budget | 8 MB base → rate × 2 s window → 250 MB ceiling |
 | Parallel streams | 4 download; 1 upload below 100 Mbps download, 4 upload from 100 Mbps |
 | Loaded-latency probes | 1 KB every ~150 ms during download and upload |
-| Live graphs | Two separate charts (download, upload); 8 s scrolling window, ~5 samples/s, whole phase shown when finished |
+| Live graphs | Three separate charts (download, upload, ping & jitter); 8 s scrolling window, ~5 samples/s, whole phase shown when finished |
 | Typical duration | ~8–15 s |
 
 ### Adaptive data budget
@@ -159,7 +159,7 @@ If Location/Phone permissions are denied, the app still works; the signal chips 
 ```
 AndroidManifest.xml
 MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
-GraphView.java        live throughput chart (one instance for download, one for upload)
+GraphView.java        live chart (single- or two-trace; instances for download, upload and ping & jitter)
 TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
 res/                  launcher icon and theme resources
 build.ps1             aapt2 + javac + d8 + zipalign + apksigner build script
