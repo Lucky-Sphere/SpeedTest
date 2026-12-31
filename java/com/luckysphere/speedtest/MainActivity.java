@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.7";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.8";
 
     // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -121,15 +121,17 @@ public class MainActivity extends Activity {
     ScrollView scroll;
     LinearLayout heroCard;
     GraphView downGraph, upGraph, pingGraph;
-    TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
+    TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvServer;
     TextView tvDownLive, tvUpLive, tvPingLive, tvJitterLive;
-    TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
-    LinearLayout chipsRow, verdictBox, resultsBox;
-    // signal quality scale (connection card) and bufferbloat grade scale (result card)
+    TextView tvDownData, tvUpData;
+    TextView tvBBGrade, tvBBLoaded, tvBBNote, tvVerdictMsg;
+    LinearLayout chipsRow, verdictBox, lightsRow, resultsBox;
+    // signal quality scale (connection card), use-case lights and bufferbloat grade scale (test card)
     LinearLayout signalBox;
     TextView tvSignalCap, tvSignalVerdict;
     final ScaleCell[] sigCells = new ScaleCell[5];
     final ScaleCell[] bbCells = new ScaleCell[6];
+    final LightCell[] useCells = new LightCell[5];
     View topScrim;
     Button btnStart;
     ProgressBar progress;
@@ -174,17 +176,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    static class Verdict {
-        final String title, detail;
-        final int color;
-
-        Verdict(String title, String detail, int color) {
-            this.title = title;
-            this.detail = detail;
-            this.color = color;
-        }
-    }
-
     static class PhaseResult {
         double mbps;
         LoadedResult loaded;
@@ -195,6 +186,18 @@ public class MainActivity extends Activity {
         LinearLayout root;
         TextView top, bottom;
     }
+
+    /** One use-case verdict indicator: LED light, use-case label and state word. */
+    static class LightCell {
+        LinearLayout root;
+        LedView led;
+        TextView label, state;
+    }
+
+    // ---------- use-case verdict indicators ----------
+    static final String[] USE_LABELS = {"HD Video", "Browsing", "Social Media", "Calls", "Gaming"};
+    static final int LV_POOR = 0, LV_FAIR = 1, LV_SMOOTH = 2, LV_NONE = -1;
+    static final String[] USE_STATES = {"Poor", "Fair", "Smooth"};
 
     // ---------- signal quality bands (index 0 = worst … 4 = best) ----------
     static final String[] SIG_NAMES = {"VERY POOR", "POOR", "FAIR", "GOOD", "EXCELLENT"};
@@ -442,16 +445,47 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void setVerdict(final String title, final String detail, final int color) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                tvVerdictTitle.setText(title);
-                tvVerdictTitle.setTextColor(color == C_MUTED ? C_SOFT : color);
-                tvVerdictDetail.setText(detail);
-                verdictBox.setBackground(tintedBox(color, 18f));
-            }
-        });
+    /** Colour for a use-case indicator level (smooth green, fair amber, poor red). */
+    private static int levelColor(int level) {
+        if (level == LV_SMOOTH) return C_GREEN;
+        if (level == LV_FAIR) return C_AMBER;
+        return C_RED;
+    }
+
+    /** Styles one use-case indicator; LV_NONE shows the unlit socket. */
+    private void styleLightCell(LightCell c, int level) {
+        if (level == LV_NONE || level < LV_POOR) {
+            c.led.setLight(C_MUTED, false);
+            c.root.setBackground(round(0x0FFFFFFF, 12f));
+            c.label.setTextColor(C_MUTED);
+            c.state.setText("—");
+            c.state.setTextColor(C_DIM);
+            return;
+        }
+        int color = levelColor(level);
+        c.led.setLight(color, true);
+        GradientDrawable g = round(withAlpha(color, 0x24), 12f);
+        g.setStroke(dp(1.2f), withAlpha(color, 0x99));
+        c.root.setBackground(g);
+        c.label.setTextColor(color);
+        c.state.setText(USE_STATES[Math.max(0, Math.min(2, level))]);
+        c.state.setTextColor(C_SOFT);
+    }
+
+    /** All lights off (idle / before a test / while testing). */
+    private void resetUseCaseLights() {
+        tvVerdictMsg.setVisibility(View.GONE);
+        lightsRow.setVisibility(View.VISIBLE);
+        for (int i = 0; i < useCells.length; i++) styleLightCell(useCells[i], LV_NONE);
+    }
+
+    /** Lights up the five use-case indicators from computed levels. */
+    private void showUseCaseLevels(int[] levels) {
+        tvVerdictMsg.setVisibility(View.GONE);
+        lightsRow.setVisibility(View.VISIBLE);
+        for (int i = 0; i < useCells.length; i++) {
+            styleLightCell(useCells[i], i < levels.length ? levels[i] : LV_NONE);
+        }
     }
 
     // =====================================================================
@@ -678,25 +712,80 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         resultsBox.setVisibility(View.GONE);
 
+        // verdict box: use-case indicator lights (HD Video, Browsing, Social Media, Calls, Gaming)
         verdictBox = new LinearLayout(this);
         verdictBox.setOrientation(LinearLayout.VERTICAL);
-        verdictBox.setPadding(dp(13), dp(11), dp(13), dp(12));
-        verdictBox.setBackground(tintedBox(C_MUTED, 18f));
+        verdictBox.setPadding(dp(11), dp(11), dp(11), dp(11));
+        verdictBox.setBackground(glass(C_TILE, 18f));
         LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vblp.topMargin = dp(16);
         verdictBox.setLayoutParams(vblp);
 
-        tvVerdictTitle = text("Not tested yet", 14.5f, C_SOFT, true);
-        verdictBox.addView(tvVerdictTitle);
+        LinearLayout vHead = new LinearLayout(this);
+        vHead.setOrientation(LinearLayout.HORIZONTAL);
+        vHead.setGravity(Gravity.CENTER_VERTICAL);
+        vHead.setPadding(dp(2), 0, dp(2), 0);
+        vHead.addView(dotView(C_CYAN, 6));
+        TextView vCap = text("CONNECTION VERDICT", 10.5f, C_CYAN, true);
+        vCap.setLetterSpacing(0.12f);
+        vCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        vHead.addView(vCap);
+        verdictBox.addView(vHead);
 
-        tvVerdictDetail = text("Run a test to get a verdict for browsing, video, calls and gaming.", 11.8f, C_SOFT, false);
-        tvVerdictDetail.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams vdlp = new LinearLayout.LayoutParams(
+        // failure message, hidden unless a test cannot complete
+        tvVerdictMsg = text("", 11.5f, C_RED, false);
+        tvVerdictMsg.setGravity(Gravity.CENTER);
+        tvVerdictMsg.setVisibility(View.GONE);
+        LinearLayout.LayoutParams vmlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vdlp.topMargin = dp(4);
-        tvVerdictDetail.setLayoutParams(vdlp);
-        verdictBox.addView(tvVerdictDetail);
+        vmlp.topMargin = dp(8);
+        tvVerdictMsg.setLayoutParams(vmlp);
+        verdictBox.addView(tvVerdictMsg);
+
+        lightsRow = new LinearLayout(this);
+        lightsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lrlp.topMargin = dp(8);
+        lightsRow.setLayoutParams(lrlp);
+        for (int i = 0; i < useCells.length; i++) {
+            LightCell c = new LightCell();
+            c.root = new LinearLayout(this);
+            c.root.setOrientation(LinearLayout.VERTICAL);
+            c.root.setGravity(Gravity.CENTER_HORIZONTAL);
+            c.root.setPadding(dp(1), dp(8), dp(1), dp(7));
+
+            c.led = new LedView(this);
+            c.led.setLayoutParams(new LinearLayout.LayoutParams(dp(28), dp(28)));
+            c.root.addView(c.led);
+
+            c.label = text(USE_LABELS[i], 8.8f, C_MUTED, true);
+            c.label.setGravity(Gravity.CENTER);
+            c.label.setLetterSpacing(0.02f);
+            c.label.setLines(2);
+            LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lblLp.topMargin = dp(3);
+            c.label.setLayoutParams(lblLp);
+            c.root.addView(c.label);
+
+            c.state = text("—", 8.4f, C_DIM, true);
+            c.state.setGravity(Gravity.CENTER);
+            c.state.setSingleLine(true);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(2);
+            c.state.setLayoutParams(slp);
+            c.root.addView(c.state);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(4);
+            c.root.setLayoutParams(lp);
+            useCells[i] = c;
+            lightsRow.addView(c.root);
+        }
+        verdictBox.addView(lightsRow);
         resultsBox.addView(verdictBox);
 
         // bufferbloat box
@@ -785,15 +874,73 @@ public class MainActivity extends Activity {
         bbBox.addView(bbFoot);
         resultsBox.addView(bbBox);
 
-        tvData = text("Data used   ↓ —   ↑ —", 12f, C_SOFT, false);
-        tvData.setPadding(0, dp(11), 0, 0);
-        resultsBox.addView(tvData);
+        // data used box
+        LinearLayout dataBox = new LinearLayout(this);
+        dataBox.setOrientation(LinearLayout.VERTICAL);
+        dataBox.setPadding(dp(13), dp(11), dp(13), dp(11));
+        dataBox.setBackground(glass(C_TILE, 18f));
+        LinearLayout.LayoutParams dblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dblp.topMargin = dp(10);
+        dataBox.setLayoutParams(dblp);
+
+        LinearLayout dataHead = new LinearLayout(this);
+        dataHead.setOrientation(LinearLayout.HORIZONTAL);
+        dataHead.setGravity(Gravity.CENTER_VERTICAL);
+        dataHead.addView(dotView(C_GREEN, 6));
+        TextView dataCap = text("DATA USED", 10.5f, C_GREEN, true);
+        dataCap.setLetterSpacing(0.12f);
+        dataCap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dataHead.addView(dataCap);
+        TextView dataNote = text("this test", 9.8f, C_DIM, false);
+        dataHead.addView(dataNote);
+        dataBox.addView(dataHead);
+
+        LinearLayout dataRow = new LinearLayout(this);
+        dataRow.setOrientation(LinearLayout.HORIZONTAL);
+        dataRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams drlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drlp.topMargin = dp(8);
+        dataRow.setLayoutParams(drlp);
+
+        // download half
+        LinearLayout dHalf = new LinearLayout(this);
+        dHalf.setOrientation(LinearLayout.HORIZONTAL);
+        dHalf.setGravity(Gravity.CENTER_VERTICAL);
+        dHalf.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dHalf.addView(text("↓", 16f, C_GREEN, true));
+        tvDownData = text("—", 15.5f, C_TEXT, true);
+        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dvlp.leftMargin = dp(7);
+        tvDownData.setLayoutParams(dvlp);
+        dHalf.addView(tvDownData);
+        dataRow.addView(dHalf);
+
+        // upload half
+        LinearLayout uHalf = new LinearLayout(this);
+        uHalf.setOrientation(LinearLayout.HORIZONTAL);
+        uHalf.setGravity(Gravity.CENTER_VERTICAL);
+        uHalf.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        uHalf.addView(text("↑", 16f, C_PURPLE, true));
+        tvUpData = text("—", 15.5f, C_TEXT, true);
+        LinearLayout.LayoutParams uvlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uvlp.leftMargin = dp(7);
+        tvUpData.setLayoutParams(uvlp);
+        uHalf.addView(tvUpData);
+        dataRow.addView(uHalf);
+
+        dataBox.addView(dataRow);
+        resultsBox.addView(dataBox);
 
         tvServer = text("Server   speed.cloudflare.com", 11.3f, C_DIM, false);
-        tvServer.setPadding(0, dp(3), 0, 0);
+        tvServer.setPadding(0, dp(10), 0, 0);
         resultsBox.addView(tvServer);
 
         hero.addView(resultsBox);
+        resetUseCaseLights();
 
         root.addView(hero);
 
@@ -1232,7 +1379,8 @@ public class MainActivity extends Activity {
         btnStart.setText("TESTING…");
         progress.setVisibility(View.VISIBLE);
         tvDate.setText("Testing…");
-        tvData.setText("Data used   ↓ —   ↑ —");
+        tvDownData.setText("—");
+        tvUpData.setText("—");
         tvServer.setText("Server   speed.cloudflare.com");
         tvStatus.setText("Starting…");
         styleBadge(tvBBGrade, "NOT GRADED", C_MUTED, 10.5f, 9, 3);
@@ -1240,7 +1388,7 @@ public class MainActivity extends Activity {
         tvBBNote.setText("Measured during download and upload.");
         tvBBNote.setTextColor(C_MUTED);
         showBufferGrade("");
-        setVerdict("Testing…", "Measuring speed, latency, bufferbloat and loaded latency.", C_CYAN);
+        resetUseCaseLights();
         resultsBox.setVisibility(View.GONE);
         downGraph.reset();
         upGraph.reset();
@@ -1340,9 +1488,6 @@ public class MainActivity extends Activity {
             final double fAdded = added;
             final int fBbTimeouts = bbTimeouts;
 
-            final Verdict verdict = buildVerdict(down, up, pingAvg, jitter, fGrade, loadedDown, loadedUp,
-                    downR.loaded.timeouts, upR.loaded.timeouts, ni);
-
             // metadata has had the whole test to arrive; wait a moment at most
             try { metaThread.join(400); } catch (InterruptedException ignored) {}
             String colo = metaOut[0].isEmpty() ? cfColo : metaOut[0];
@@ -1379,18 +1524,15 @@ public class MainActivity extends Activity {
                     // reveal the results block below the graphs
                     resultsBox.setVisibility(View.VISIBLE);
 
-                    // verdict banner with a soft entrance
+                    // use-case indicator lights with a soft entrance
                     verdictBox.setAlpha(0f);
                     verdictBox.setTranslationY(dp(6));
-                    tvVerdictTitle.setText(verdict.title);
-                    tvVerdictTitle.setTextColor(verdict.color);
-                    tvVerdictDetail.setText(verdict.detail);
-                    verdictBox.setBackground(tintedBox(verdict.color, 18f));
+                    showUseCaseLevels(useCaseLevels(down, up, pingAvg, jitter, fGrade));
                     verdictBox.animate().alpha(1f).translationY(0f).setDuration(380)
                             .setInterpolator(new DecelerateInterpolator()).start();
 
-                    tvData.setText("Data used   ↓ " + String.format(Locale.US, "%.1f", downMB) + " MB   ↑ "
-                            + String.format(Locale.US, "%.1f", upMB) + " MB");
+                    tvDownData.setText(String.format(Locale.US, "%.1f MB", downMB));
+                    tvUpData.setText(String.format(Locale.US, "%.1f MB", upMB));
                     tvServer.setText("On " + fMode + "  ·  speed.cloudflare.com"
                             + (fColo.isEmpty() ? "" : "  ·  " + fColo)
                             + (fCity.isEmpty() ? "" : " (" + fCity + ")"));
@@ -1418,10 +1560,12 @@ public class MainActivity extends Activity {
                     btnStart.setAlpha(1f);
                     btnStart.setText("TRY AGAIN");
                     tvStatus.setText("Test failed — check your connection");
-                    tvVerdictTitle.setText("Test failed");
-                    tvVerdictTitle.setTextColor(C_RED);
-                    tvVerdictDetail.setText("The test could not complete. Check your connection and try again.");
-                    verdictBox.setBackground(tintedBox(C_RED, 18f));
+                    for (int i = 0; i < useCells.length; i++) styleLightCell(useCells[i], LV_NONE);
+                    lightsRow.setVisibility(View.GONE);
+                    tvVerdictMsg.setText("Test failed — the test could not complete. Check your connection and try again.");
+                    tvVerdictMsg.setVisibility(View.VISIBLE);
+                    verdictBox.setAlpha(1f);
+                    verdictBox.setTranslationY(0f);
                     resultsBox.setVisibility(View.VISIBLE);
                     testing = false;
                     scrollToResultAfterLayout();
@@ -2014,7 +2158,7 @@ public class MainActivity extends Activity {
     }
 
     // =====================================================================
-    // Bufferbloat grading + plain-language verdict
+    // Bufferbloat grading + use-case indicators
     // =====================================================================
     /** Grade from latency added under load (idle → loaded). A is best, F is worst. */
     static String bufferGrade(double addedMs) {
@@ -2046,83 +2190,44 @@ public class MainActivity extends Activity {
         }
     }
 
-    static Verdict buildVerdict(double down, double up, double ping, double jitter, String grade,
-                                double loadedDown, double loadedUp, int downTimeouts, int upTimeouts,
-                                NetInfo ni) {
-        boolean badBuffer = "D".equals(grade) || "E".equals(grade) || "F".equals(grade);
-        boolean goodBuffer = "A".equals(grade) || "B".equals(grade);
-        boolean gamingOk = !Double.isNaN(ping) && ping <= 80 && jitter <= 25 && goodBuffer;
+    /**
+     * Use-case indicator levels from the measured result:
+     * 2 = smooth (green), 1 = fair (amber), 0 = poor (red).
+     * Order matches USE_LABELS: HD Video, Browsing, Social Media, Calls, Gaming.
+     */
+    static int[] useCaseLevels(double down, double up, double ping, double jitter, String grade) {
+        boolean hasPing = !Double.isNaN(ping);
+        boolean goodBuf = "A".equals(grade) || "B".equals(grade);
+        boolean severeBuf = "F".equals(grade);
+        int[] lv = new int[5];
 
-        String title;
-        int color;
-        StringBuilder d = new StringBuilder();
+        // HD Video (1080p streaming): needs ~5-10 Mbps down; tolerant of latency, but severe
+        // bufferbloat can still stall playback when the link is busy.
+        if (down >= 10 && !severeBuf) lv[0] = LV_SMOOTH;
+        else if (down >= 5) lv[0] = LV_FAIR;
+        else lv[0] = LV_POOR;
 
-        if (down >= 25 && up >= 5 && !Double.isNaN(ping) && ping <= 80 && !badBuffer) {
-            title = "Excellent connection";
-            color = C_GREEN;
-            d.append("Great for 4K streaming, video calls").append(gamingOk ? ", gaming" : "").append(" and large downloads.");
-        } else if (down >= 10 && up >= 2 && !Double.isNaN(ping) && ping <= 120) {
-            if (badBuffer) {
-                title = "Fast but laggy under load";
-                color = C_AMBER;
-                d.append("Smooth for HD video, browsing and social media.");
-            } else {
-                title = "Good connection";
-                color = C_CYAN;
-                d.append("Smooth for HD video, browsing and social media.");
-                if (gamingOk) d.append(" Video calls and gaming should feel responsive.");
-            }
-        } else if (down >= 4) {
-            title = "Fair connection";
-            color = C_AMBER;
-            d.append("Fine for HD/SD video, browsing and social media.");
-        } else if (down >= 1) {
-            title = "Slow connection";
-            color = C_ORANGE;
-            d.append("Enough for browsing, chats and SD video; heavy apps will struggle.");
-        } else {
-            title = "Very slow connection";
-            color = C_RED;
-            d.append("Only basic browsing and messaging will work reliably.");
-        }
+        // Browsing: light pages; latency matters most, speed just needs to be usable.
+        if (down >= 3 && (!hasPing || ping <= 250)) lv[1] = LV_SMOOTH;
+        else if (down >= 1 && (!hasPing || ping <= 500)) lv[1] = LV_FAIR;
+        else lv[1] = LV_POOR;
 
-        if (up < 1.5) {
-            d.append(" Upload is very limited (").append(fmt2(up)).append(" Mbps), so video calls and sending files will struggle.");
-        } else if (up < 3 && down >= 10) {
-            d.append(" Upload (").append(fmt2(up)).append(" Mbps) is modest for large uploads.");
-        }
+        // Social Media: feeds, photos and short video; needs speed and a little upload.
+        if (down >= 5 && up >= 1 && (!hasPing || ping <= 300)) lv[2] = LV_SMOOTH;
+        else if (down >= 2 && up >= 0.3) lv[2] = LV_FAIR;
+        else lv[2] = LV_POOR;
 
-        if (badBuffer) {
-            boolean downWorst = !Double.isNaN(loadedDown) && (Double.isNaN(loadedUp) || loadedDown >= loadedUp);
-            double worst = downWorst ? loadedDown : loadedUp;
-            int worstTimeouts = downWorst ? downTimeouts : upTimeouts;
-            d.append(" Bufferbloat grade ").append(grade).append(": latency reaches ")
-                    .append(fmtLoaded(worst, worstTimeouts))
-                    .append(" under load, so calls and gaming may stutter when the connection is busy.");
-        } else if ("C".equals(grade)) {
-            d.append(" Mild bufferbloat (grade C): expect some lag when the connection is busy.");
-        } else if (goodBuffer && down >= 10 && up >= 2) {
-            d.append(" Latency stays stable under load.");
-        }
+        // Calls (voice / video calls): latency, jitter, upload and bufferbloat all matter.
+        boolean callSmooth = hasPing && ping <= 80 && jitter <= 30 && up >= 1.5 && goodBuf;
+        boolean callFair = hasPing && ping <= 200 && jitter <= 60 && up >= 0.5 && !severeBuf;
+        lv[3] = callSmooth ? LV_SMOOTH : (callFair ? LV_FAIR : LV_POOR);
 
-        if (!Double.isNaN(ping) && ping > 200) {
-            d.append(" Idle latency is high (").append(Math.round(ping)).append(" ms).");
-        }
-
-        if (ni != null && ni.weakSignal() && (down < 10 || badBuffer)) {
-            d.append(" Weak mobile signal (").append(ni.rsrp).append(" dBm) is likely the main limit.");
-        }
-        if (ni != null && ni.hotspot) {
-            d.append(" Hotspot is on, so connected devices share this speed.");
-        }
-
-        return new Verdict(title, d.toString(), color);
+        // Gaming: lowest latency and jitter, stable under load.
+        boolean gameSmooth = hasPing && ping <= 60 && jitter <= 25 && goodBuf;
+        boolean gameFair = hasPing && ping <= 200 && jitter <= 50 && !severeBuf;
+        lv[4] = gameSmooth ? LV_SMOOTH : (gameFair ? LV_FAIR : LV_POOR);
+        return lv;
     }
-
-    static String fmt2(double v) {
-        return String.format(Locale.US, "%.2f", v);
-    }
-
     static String fmtMs(double v) {
         return String.format(Locale.US, "%,.0f", v);
     }

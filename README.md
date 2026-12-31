@@ -3,7 +3,7 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.7 (versionCode 8)
+- **Version:** 1.8 (versionCode 9)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
@@ -15,8 +15,8 @@ A native Android speed test for mobile and Wi‑Fi networks. Built as a single-a
   - **Hotspot / tethering** — on Android 16 (API 36+) the app listens to the public `TetheringManager` callback, so an active Wi‑Fi hotspot, USB or Bluetooth tether is flagged as `HOTSPOT` with the upstream connection still shown (e.g. LTE + signal). On older Android versions the app still reports the underlying mobile/Wi‑Fi/Ethernet link.
 - **Signal strength scale** — a five-band bar from `VERY POOR` to `EXCELLENT` with the dBm range of each band; the band matching the current reading is highlighted and named next to the scale, so a raw value like −111 dBm is instantly readable as very poor.
 - **Bufferbloat grade** — tiny 1 KB probes fired during download and upload measure loaded latency; the worst loaded latency is compared with idle ping and graded A–F. The test card shows a colour-coded A–F scale with the added-latency range of each grade (`<30` … `≥400` ms), marked `BEST · low lag` to `WORST · high lag`, with the achieved grade highlighted.
-- **Verdict line** — plain-language headline and short explanation (e.g. "Excellent connection", "Fast but laggy under load", "Fair connection") that combines speed, latency, bufferbloat, weak-signal detection and hotspot sharing into what the connection is actually good for.
-- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict banner, bufferbloat box with grade scale, data used and server location stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer at the bottom of the screen, so it is always reachable without scrolling.
+- **Use-case verdict lights** — instead of a text verdict, a row of five LED indicators shows at a glance how the connection handles **HD Video**, **Browsing**, **Social Media**, **Calls** and **Gaming**: green = *Smooth*, amber = *Fair*, red = *Poor*. Each light is worked out from the measured download/upload speed, idle ping, jitter and bufferbloat grade (see the table below). All lights stay dark until a test finishes.
+- **One test card** — everything lives in a single card: status and date/time at the top, then the download, upload and ping & jitter graphs. The verdict lights, bufferbloat box with grade scale, a data-used box (download and upload MB for the test) and the server line stay hidden until a test finishes and then appear below the graphs in the same card. There is no separate result card or stat tiles; the final download, upload, ping and jitter values are shown in the graph headers (speeds in Gbps from 1000 Mbps). The START TEST / TEST AGAIN button sits in a fixed footer at the bottom of the screen, so it is always reachable without scrolling.
 - **Light on slow links, speed-adaptive on fast ones** — short phases and byte caps. Slow links stay on the small base caps (25 MB download, 8 MB upload); when the measured rate is high the budget grows so a full measurement window fits, up to a hard ceiling (500 MB download, 250 MB upload). A slow test uses ~5–33 MB; a gigabit test can use a few hundred MB (see the table below).
 - **No logs, no files** — nothing is written to the phone; results live on screen only. Any cache/temp folders are wiped on start and after every test.
 
@@ -46,7 +46,7 @@ Server location is decided by Cloudflare's anycast routing (nearest edge to the 
 | E | 200–399 ms | Very high latency under load |
 | F | ≥ 400 ms | Severe latency under load |
 
-A probe that hits the 1.2 s timeout is counted at the timeout value and marked with `≥`, so a saturated link that cannot answer still shows up as high loaded latency instead of disappearing from the average. If the idle baseline or all loaded probes fail, bufferbloat is shown as "Not graded" and the verdict still stands on the other metrics.
+A probe that hits the 1.2 s timeout is counted at the timeout value and marked with `≥`, so a saturated link that cannot answer still shows up as high loaded latency instead of disappearing from the average. If the idle baseline or all loaded probes fail, bufferbloat is shown as "Not graded" and the use-case lights are still set from the other metrics.
 
 ### Signal quality bands
 
@@ -70,20 +70,19 @@ Wi‑Fi RSSI (dBm):
 | Poor | −80 … −71 |
 | Very poor | ≤ −81 |
 
-### Verdict
+### Use-case indicators
 
-The headline is chosen from the measured speed, latency, bufferbloat and signal:
+Each of the five verdict lights is graded green (*Smooth*), amber (*Fair*) or red (*Poor*):
 
-| Verdict | Typical rule of thumb |
-|---|---|
-| Excellent connection | ≥ 25 Mbps down, ≥ 5 Mbps up, ping ≤ 80 ms, bufferbloat A/B |
-| Good connection | ≥ 10 Mbps down, ≥ 2 Mbps up, ping ≤ 120 ms, bufferbloat A/B/C |
-| Fast but laggy under load | Same speed as Good, but bufferbloat D–F |
-| Fair connection | ≥ 4 Mbps down |
-| Slow connection | ≥ 1 Mbps down |
-| Very slow connection | < 1 Mbps down |
+| Indicator | Smooth (green) | Fair (amber) | Poor (red) |
+|---|---|---|---|
+| HD Video | ↓ ≥ 10 Mbps, bufferbloat not F | ↓ ≥ 5 Mbps | slower or severe bufferbloat |
+| Browsing | ↓ ≥ 3 Mbps and ping ≤ 250 ms | ↓ ≥ 1 Mbps and ping ≤ 500 ms | slower or higher ping |
+| Social Media | ↓ ≥ 5 Mbps, ↑ ≥ 1 Mbps, ping ≤ 300 ms | ↓ ≥ 2 Mbps, ↑ ≥ 0.3 Mbps | slower |
+| Calls | ping ≤ 80 ms, jitter ≤ 30 ms, ↑ ≥ 1.5 Mbps, bufferbloat A/B | ping ≤ 200 ms, jitter ≤ 60 ms, ↑ ≥ 0.5 Mbps, bufferbloat not F | higher latency, jitter or weak upload |
+| Gaming | ping ≤ 60 ms, jitter ≤ 25 ms, bufferbloat A/B | ping ≤ 200 ms, jitter ≤ 50 ms, bufferbloat not F | higher latency or jitter |
 
-The detail line always reflects what limits the connection: very limited upload, bufferbloat grade and loaded latency, high idle latency, weak mobile signal (RSRP ≤ −105 dBm) and an active hotspot.
+If the idle ping could not be measured, Calls and Gaming show red; Browsing and Social Media are then judged on speed only. If a test cannot complete, the lights are replaced by a short failure message.
 
 ### Test profile
 
@@ -158,8 +157,9 @@ If Location/Phone permissions are denied, the app still works; the signal chips 
 
 ```
 AndroidManifest.xml
-MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
+MainActivity.java     test engine, bufferbloat probes, use-case verdict logic, network/signal info, programmatic UI
 GraphView.java        live chart (single- or two-trace; instances for download, upload and ping & jitter)
+LedView.java          LED indicator light used by the use-case verdict lights
 TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
 res/                  launcher icon and theme resources
 build.ps1             aapt2 + javac + d8 + zipalign + apksigner build script
