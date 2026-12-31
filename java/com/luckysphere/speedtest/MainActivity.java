@@ -62,7 +62,7 @@ public class MainActivity extends Activity {
     static final String DOWN = "https://speed.cloudflare.com/__down?bytes=";
     static final String UP = "https://speed.cloudflare.com/__up";
     static final String META = "https://speed.cloudflare.com/meta";
-    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.5";
+    static final String UA = "Mozilla/5.0 (Linux; Android 16) LYL SpeedTest/1.6";
 
     // ---------- test profile: light on slow links, speed-adaptive on fast ones ----------
     static final int PING_SAMPLES = 6;                       // + 1 warm-up probe (1 KB each)
@@ -120,10 +120,9 @@ public class MainActivity extends Activity {
 
     // ---------- UI ----------
     ScrollView scroll;
-    GaugeView gauge;
-    GraphView graph;
+    GraphView downGraph, upGraph;
     TextView tvModePill, tvNetTitle, tvTypePill, tvNetSub, tvStatus, tvDate, tvData, tvServer;
-    TextView tvGraphCaption, tvDown, tvUp, tvDownUnit, tvUpUnit, tvPing, tvJitter;
+    TextView tvDownLive, tvUpLive, tvDown, tvUp, tvDownUnit, tvUpUnit, tvPing, tvJitter;
     TextView tvVerdictTitle, tvVerdictDetail, tvBBGrade, tvBBLoaded, tvBBNote;
     LinearLayout chipsRow, verdictBox, resCard;
     // signal quality scale (connection card) and bufferbloat grade scale (result card)
@@ -326,6 +325,19 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /** Small circular colour dot used in section headers. */
+    private View dotView(int color, int sizeDp) {
+        View v = new View(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        v.setBackground(g);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        lp.rightMargin = dp(7);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
@@ -443,16 +455,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void graphCaption(final String text, final int color) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                tvGraphCaption.setText(text);
-                tvGraphCaption.setTextColor(color);
-            }
-        });
-    }
-
     // =====================================================================
     // Layout
     // =====================================================================
@@ -558,11 +560,10 @@ public class MainActivity extends Activity {
         netCard.addView(tvNetSub);
         root.addView(netCard);
 
-        // ---------- hero card: gauge, status, live graph ----------
+        // ---------- hero card: status, download graph, upload graph ----------
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setGravity(Gravity.CENTER_HORIZONTAL);
-        hero.setPadding(dp(10), dp(4), dp(10), dp(8));
+        hero.setPadding(dp(14), dp(12), dp(14), dp(12));
         GradientDrawable heroBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF141F38, 0xFF0F182B});
         heroBg.setCornerRadius(dp(28));
         heroBg.setStroke(dp(1), 0x26FFFFFF);
@@ -572,41 +573,63 @@ public class MainActivity extends Activity {
         heroLp.bottomMargin = dp(12);
         hero.setLayoutParams(heroLp);
 
-        gauge = new GaugeView(this);
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(212));
-        gauge.setLayoutParams(glp);
-        gauge.setData(-1f, "READY", C_GREEN, C_CYAN);
-        hero.addView(gauge);
-
-        tvStatus = text("Tap START TEST", 12.5f, C_MUTED, false);
+        tvStatus = text("Tap START TEST", 13f, C_MUTED, false);
         tvStatus.setGravity(Gravity.CENTER);
+        tvStatus.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         hero.addView(tvStatus);
 
-        LinearLayout graphHead = new LinearLayout(this);
-        graphHead.setOrientation(LinearLayout.HORIZONTAL);
-        graphHead.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams ghlp = new LinearLayout.LayoutParams(
+        // download graph (top)
+        LinearLayout downHead = new LinearLayout(this);
+        downHead.setOrientation(LinearLayout.HORIZONTAL);
+        downHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams dhlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ghlp.topMargin = dp(6);
-        ghlp.leftMargin = dp(8);
-        ghlp.rightMargin = dp(8);
-        graphHead.setLayoutParams(ghlp);
+        dhlp.topMargin = dp(12);
+        downHead.setLayoutParams(dhlp);
+        downHead.addView(dotView(C_GREEN, 8));
+        TextView downLabel = text("DOWNLOAD", 11f, C_GREEN, true);
+        downLabel.setLetterSpacing(0.14f);
+        downLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        downHead.addView(downLabel);
+        tvDownLive = text("—", 14f, C_SOFT, true);
+        tvDownLive.setGravity(Gravity.END);
+        downHead.addView(tvDownLive);
+        hero.addView(downHead);
 
-        TextView cap = text("LIVE THROUGHPUT", 9.5f, C_MUTED, true);
-        cap.setLetterSpacing(0.14f);
-        cap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        graphHead.addView(cap);
+        downGraph = new GraphView(this);
+        downGraph.setPlaceholder("Download throughput appears here");
+        LinearLayout.LayoutParams dglp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(132));
+        dglp.topMargin = dp(4);
+        downGraph.setLayoutParams(dglp);
+        hero.addView(downGraph);
 
-        tvGraphCaption = text("IDLE", 9.5f, C_DIM, true);
-        tvGraphCaption.setLetterSpacing(0.08f);
-        graphHead.addView(tvGraphCaption);
-        hero.addView(graphHead);
+        // upload graph (bottom)
+        LinearLayout upHead = new LinearLayout(this);
+        upHead.setOrientation(LinearLayout.HORIZONTAL);
+        upHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams uhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uhlp.topMargin = dp(14);
+        upHead.setLayoutParams(uhlp);
+        upHead.addView(dotView(C_PURPLE, 8));
+        TextView upLabel = text("UPLOAD", 11f, C_PURPLE, true);
+        upLabel.setLetterSpacing(0.14f);
+        upLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        upHead.addView(upLabel);
+        tvUpLive = text("—", 14f, C_SOFT, true);
+        tvUpLive.setGravity(Gravity.END);
+        upHead.addView(tvUpLive);
+        hero.addView(upHead);
 
-        graph = new GraphView(this);
-        graph.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
-        hero.addView(graph);
+        upGraph = new GraphView(this);
+        upGraph.setPlaceholder("Upload throughput appears here");
+        LinearLayout.LayoutParams uglp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(132));
+        uglp.topMargin = dp(4);
+        upGraph.setLayoutParams(uglp);
+        hero.addView(upGraph);
 
         root.addView(hero);
 
@@ -1218,13 +1241,25 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void gaugeFromThread(final float value, final String phase, final int c1, final int c2) {
+    /** Live speed read-out next to a graph header; Gbps from 1000 Mbps upward. */
+    private void liveSpeedFromThread(final TextView tv, final float mbps) {
+        final String s = fmtLive(mbps);
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                gauge.setData(value, phase, c1, c2);
+                tv.setText(s);
             }
         });
+    }
+
+    private static String fmtLive(double mbps) {
+        if (mbps >= 1000.0) return String.format(Locale.US, "%.2f Gbps", mbps / 1000.0);
+        return String.format(Locale.US, "%.1f Mbps", mbps);
+    }
+
+    private static String fmtSpeed(double mbps) {
+        if (mbps >= 1000.0) return String.format(Locale.US, "%.2f Gbps", mbps / 1000.0);
+        return String.format(Locale.US, "%.2f Mbps", mbps);
     }
 
     private void startTest() {
@@ -1252,13 +1287,12 @@ public class MainActivity extends Activity {
         tvBBNote.setTextColor(C_MUTED);
         showBufferGrade("");
         setVerdict("Testing…", "Measuring speed, latency, bufferbloat and loaded latency.", C_CYAN);
-        graph.reset();
-        tvGraphCaption.setText("WAITING");
-        tvGraphCaption.setTextColor(C_DIM);
-        gauge.setData(-1f, "PING", C_BLUE, C_CYAN);
-        gauge.setActive(true);
+        downGraph.reset();
+        upGraph.reset();
+        tvDownLive.setText("—");
+        tvUpLive.setText("—");
         cfColo = "";
-        // bring the live gauge and graph back into view when retesting from the result card
+        // bring the live graphs back into view when retesting from the result card
         scroll.post(new Runnable() {
             @Override
             public void run() {
@@ -1304,27 +1338,19 @@ public class MainActivity extends Activity {
 
             // --- 1) latency ---
             status("Measuring latency…");
-            gaugeFromThread(-1f, "PING", C_BLUE, C_CYAN);
-            graphCaption("LATENCY CHECK", C_BLUE);
             double[] ping = pingTest();
             final double pingAvg = ping == null ? Double.NaN : ping[0];
             final double jitter = ping == null ? Double.NaN : ping[1];
 
             // --- 2) download ---
             status("Testing download…");
-            gaugeFromThread(-1f, "DOWNLOAD", C_GREEN, C_CYAN);
-            graphCaption("DOWNLOAD · LIVE", C_GREEN);
             Counter dc = new Counter();
             PhaseResult downR = downloadTest(dc);
 
             // --- 3) upload ---
             status("Testing upload…");
-            gaugeFromThread(-1f, "UPLOAD", C_PURPLE, C_PINK);
-            graphCaption("UPLOAD · LIVE", C_PURPLE);
             Counter uc = new Counter();
             PhaseResult upR = uploadTest(uc, downR.mbps);
-            graph.finish();
-            graphCaption("TEST COMPLETE", C_MUTED);
             status("Finishing…");
 
             // --- results ---
@@ -1377,8 +1403,8 @@ public class MainActivity extends Activity {
                     animateValue(tvJitter, jitter, 0);
                     tvDate.setText(when);
 
-                    gauge.setActive(false);
-                    gauge.setData((float) down, "DOWNLOAD", C_GREEN, C_CYAN);
+                    tvDownLive.setText(fmtSpeed(down));
+                    tvUpLive.setText(fmtSpeed(up));
 
                     // bufferbloat row
                     if (fGrade.isEmpty()) {
@@ -1425,14 +1451,13 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    gauge.setActive(false);
+                    downGraph.finish();
+                    upGraph.finish();
                     progress.setVisibility(View.INVISIBLE);
                     btnStart.setEnabled(true);
                     btnStart.setAlpha(1f);
                     btnStart.setText("TRY AGAIN");
                     tvStatus.setText("Test failed — check your connection");
-                    tvGraphCaption.setText("FAILED");
-                    tvGraphCaption.setTextColor(C_RED);
                     tvVerdictTitle.setText("Test failed");
                     tvVerdictTitle.setTextColor(C_RED);
                     tvVerdictDetail.setText("The test could not complete. Check your connection and try again.");
@@ -1753,7 +1778,7 @@ public class MainActivity extends Activity {
         double warmSec = Math.max((System.nanoTime() - phaseStartNs) / 1e9, 0.001);
         double warmRate = warmBytes * 8.0 / warmSec / 1e6;   // Mbps
 
-        graph.begin();
+        downGraph.begin(C_GREEN);
         final LoadedProbe probe = new LoadedProbe();
         probe.start();
 
@@ -1778,7 +1803,7 @@ public class MainActivity extends Activity {
             if (now - lastT >= 190000000L) {
                 long db = total - lastBytes;
                 double dt = Math.max((now - lastT) / 1e9, 0.001);
-                graph.add((float) (db * 8.0 / dt / 1e6), C_GREEN, GraphView.PHASE_DOWN);
+                downGraph.add((float) (db * 8.0 / dt / 1e6));
                 double inst = db * 8.0 / dt / 1e6;
                 smoothRate = smoothRate <= 0 ? inst : smoothRate * 0.4 + inst * 0.6;
                 lastT = now;
@@ -1795,7 +1820,7 @@ public class MainActivity extends Activity {
 
             if (now >= deadline || got >= budget) break;
             if (elapsed >= 0.2) {
-                gaugeFromThread((float) (got * 8.0 / elapsed / 1e6), "DOWNLOAD", C_GREEN, C_CYAN);
+                liveSpeedFromThread(tvDownLive, (float) (got * 8.0 / elapsed / 1e6));
             }
         }
         long tEnd = System.nanoTime();
@@ -1810,7 +1835,8 @@ public class MainActivity extends Activity {
         }
         double mbps = (endBytes - base) * 8.0 / sec / 1e6;
         if (mbps < 0 || Double.isNaN(mbps)) mbps = 0;
-        graph.add((float) mbps, C_GREEN, GraphView.PHASE_DOWN);
+        downGraph.add((float) mbps);
+        downGraph.finish();
 
         PhaseResult pr = new PhaseResult();
         pr.mbps = mbps;
@@ -1908,14 +1934,35 @@ public class MainActivity extends Activity {
         long budget = budgetFor(warmRate, UP_TARGET_MEASURE_S, minBytes, maxBytes);
         c.stopAtBytes = base + budget;
 
+        upGraph.begin(C_PURPLE);
         final LoadedProbe probe = new LoadedProbe();
         probe.start();
 
+        long lastT = t0;
+        long[] ringT = new long[4];
+        long[] ringB = new long[4];
+        int ringN = 0;
         while (true) {
             sleepQuiet(40);
             long now = System.nanoTime();
-            long got = c.bytes.get() - base;
+            long total = c.bytes.get();
+            long got = total - base;
             double elapsed = (now - t0) / 1e9;
+
+            if (now - lastT >= 190000000L) {
+                // Socket writes arrive in bursts (one big POST per stream), so plot the
+                // rate over the last ~3 intervals (~0.6 s) to keep the curve readable.
+                ringT[ringN & 3] = now;
+                ringB[ringN & 3] = total;
+                ringN++;
+                if (ringN >= 3) {
+                    int j = (ringN - 3) & 3;
+                    long db = total - ringB[j];
+                    double dt = Math.max((now - ringT[j]) / 1e9, 0.001);
+                    upGraph.add((float) (db * 8.0 / dt / 1e6));
+                }
+                lastT = now;
+            }
 
             // Written bytes grow smoothly (confirmed POSTs land in whole-chunk bursts),
             // so the average rate since t0 is a stable basis for growing the budget.
@@ -1928,7 +1975,7 @@ public class MainActivity extends Activity {
 
             if (now >= deadline || got >= budget) break;
             if (elapsed >= 0.2) {
-                gaugeFromThread((float) (got * 8.0 / elapsed / 1e6), "UPLOAD", C_PURPLE, C_PINK);
+                liveSpeedFromThread(tvUpLive, (float) (got * 8.0 / elapsed / 1e6));
             }
         }
         // close the window: workers cut off in-flight POSTs and record what they wrote
@@ -1955,10 +2002,9 @@ public class MainActivity extends Activity {
             }
         }
         double mbps = bytesInWindow * 8.0 / windowSec / 1e6;
-        if (bytesInWindow <= 0) {
-            mbps = 0;
-            graph.add(0f, C_PURPLE, GraphView.PHASE_UP);
-        }
+        if (bytesInWindow <= 0) mbps = 0;
+        upGraph.add((float) mbps);
+        upGraph.finish();
         PhaseResult pr = new PhaseResult();
         pr.mbps = mbps;
         pr.loaded = loaded;
@@ -2016,7 +2062,6 @@ public class MainActivity extends Activity {
                 if (code == 200 || code == 201 || code == 204) {
                     posts.add(new UpPost(t0, t1, send));
                     double dt = Math.max((t1 - t0) / 1e9, 0.001);
-                    graph.add((float) (send * 8.0 / dt / 1e6), C_PURPLE, GraphView.PHASE_UP);
                     // adapt the POST size to the link speed (per worker)
                     if (dt < 0.25 && chunk < UP_MAX_CHUNK) {
                         chunk = (int) Math.min((long) UP_MAX_CHUNK, (long) chunk * 4);

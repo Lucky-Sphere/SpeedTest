@@ -14,26 +14,21 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Lightweight live throughput graph for the download and upload phases.
- * Samples are stored in memory only and plotted on a scrolling 12 second window.
+ * Lightweight live throughput graph for a single phase (one instance for download,
+ * one for upload). Samples are stored in memory only and plotted on a scrolling
+ * 8 second window while the phase is live; once finished the whole phase is shown.
  */
 public class GraphView extends View {
 
-    public static final int PHASE_DOWN = 1;
-    public static final int PHASE_UP = 2;
-    private static final float WINDOW_SEC = 12f;
+    private static final float WINDOW_SEC = 8f;
 
     private static class Sample {
         float t;
         float mbps;
-        int color;
-        int phase;
 
-        Sample(float t, float mbps, int color, int phase) {
+        Sample(float t, float mbps) {
             this.t = t;
             this.mbps = mbps;
-            this.color = color;
-            this.phase = phase;
         }
     }
 
@@ -43,6 +38,8 @@ public class GraphView extends View {
     private volatile boolean active = false;
     private volatile float finishSpan = 0f;
     private volatile float maxMbps = 0f;
+    private volatile int seriesColor = 0xFF34D399;
+    private volatile String placeholder = "Throughput appears here";
 
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint placeholderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -70,11 +67,11 @@ public class GraphView extends View {
         gridPaint.setPathEffect(new DashPathEffect(new float[]{dp(2f), dp(4f)}, 0f));
 
         placeholderPaint.setTextAlign(Paint.Align.CENTER);
-        placeholderPaint.setTextSize(dp(10.5f));
+        placeholderPaint.setTextSize(dp(11.5f));
         placeholderPaint.setColor(0x8093A4C0);
 
         linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeWidth(dp(2.2f));
+        linePaint.setStrokeWidth(dp(2.6f));
         linePaint.setStrokeCap(Paint.Cap.ROUND);
         linePaint.setStrokeJoin(Paint.Join.ROUND);
         linePaint.setAntiAlias(true);
@@ -84,10 +81,10 @@ public class GraphView extends View {
         dotPaint.setStyle(Paint.Style.FILL);
         dotPaint.setAntiAlias(true);
 
-        labelPaint.setTextSize(dp(9f));
+        labelPaint.setTextSize(dp(10f));
         labelPaint.setColor(0xFF5F7292);
 
-        scalePaint.setTextSize(dp(9f));
+        scalePaint.setTextSize(dp(11f));
         scalePaint.setColor(0xFF8FA0BC);
         scalePaint.setFakeBoldText(true);
     }
@@ -98,6 +95,12 @@ public class GraphView extends View {
 
     private static int withAlpha(int color, int alpha) {
         return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
+    }
+
+    /** Text shown while the graph has no samples yet. */
+    public void setPlaceholder(String text) {
+        placeholder = text;
+        postInvalidate();
     }
 
     /** Wipes the graph (idle state). */
@@ -112,11 +115,12 @@ public class GraphView extends View {
         postInvalidate();
     }
 
-    /** Starts a new timeline at t = 0. */
-    public void begin() {
+    /** Starts a new timeline at t = 0 and makes the graph live. */
+    public void begin(int color) {
         synchronized (samples) {
             samples.clear();
         }
+        seriesColor = color;
         startNs = System.nanoTime();
         started = true;
         active = true;
@@ -130,19 +134,19 @@ public class GraphView extends View {
     }
 
     /** Appends a live sample (Mbps) at the current elapsed time. */
-    public void add(float mbps, int color, int phase) {
+    public void add(float mbps) {
         if (!started) return;
         float t = elapsed();
         if (Float.isNaN(mbps) || mbps < 0f) mbps = 0f;
         synchronized (samples) {
-            samples.add(new Sample(t, mbps, color, phase));
+            samples.add(new Sample(t, mbps));
             if (t > finishSpan) finishSpan = t;
             if (mbps > maxMbps) maxMbps = mbps;
         }
         postInvalidate();
     }
 
-    /** Freezes the graph; the full test stays visible. */
+    /** Freezes the graph; the full phase stays visible. */
     public void finish() {
         active = false;
         synchronized (samples) {
@@ -157,7 +161,10 @@ public class GraphView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        int h = Math.round(dp(72));
+        int h = MeasureSpec.getSize(heightMeasureSpec);
+        if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || h <= 0) {
+            h = Math.round(dp(150));
+        }
         setMeasuredDimension(w, h);
     }
 
@@ -166,13 +173,13 @@ public class GraphView extends View {
         super.onDraw(canvas);
         float w = getWidth();
         float h = getHeight();
-        float padL = dp(4), padR = dp(4), padTop = dp(15), padBottom = dp(15);
+        float padL = dp(6), padR = dp(6), padTop = dp(24), padBottom = dp(20);
         float plotL = padL, plotR = w - padR, plotT = padTop, plotB = h - padBottom;
         float plotW = plotR - plotL, plotH = plotB - plotT;
 
         // --- grid ---
-        for (int i = 0; i < 3; i++) {
-            float y = plotT + plotH * i / 2f;
+        for (int i = 0; i < 4; i++) {
+            float y = plotT + plotH * i / 3f;
             canvas.drawLine(plotL, y, plotR, y, gridPaint);
         }
 
@@ -187,7 +194,7 @@ public class GraphView extends View {
             xMin = xMax - WINDOW_SEC;
         } else {
             xMin = 0f;
-            xMax = Math.max(WINDOW_SEC, finishSpan);
+            xMax = Math.max(2f, finishSpan * 1.03f);
         }
         float span = Math.max(0.001f, xMax - xMin);
 
@@ -199,8 +206,8 @@ public class GraphView extends View {
         // --- empty state ---
         if (count == 0) {
             canvas.drawLine(plotL, (plotT + plotB) / 2f, plotR, (plotT + plotB) / 2f, gridPaint);
-            canvas.drawText("Live throughput appears here", (plotL + plotR) / 2f,
-                    (plotT + plotB) / 2f + dp(3.5f), placeholderPaint);
+            canvas.drawText(placeholder, (plotL + plotR) / 2f,
+                    (plotT + plotB) / 2f + dp(4f), placeholderPaint);
             if (active) postInvalidateOnAnimation();
             return;
         }
@@ -210,48 +217,43 @@ public class GraphView extends View {
         String yLabel = yMax >= 1000f
                 ? trimNum(yMax / 1000f) + " Gbps"
                 : trimNum(yMax) + " Mbps";
-        canvas.drawText(yLabel, plotL + dp(2f), plotT - dp(4f), scalePaint);
+        canvas.drawText(yLabel, plotL + dp(2f), plotT - dp(7f), scalePaint);
 
         float nowSec = started ? elapsed() : 0f;
         long nowNs = System.nanoTime();
 
-        // --- draw each phase separately so download and upload never join across the gap ---
+        // --- series ---
         synchronized (samples) {
-            for (int phase = PHASE_DOWN; phase <= PHASE_UP; phase++) {
-                linePath.reset();
-                fillPath.reset();
-                boolean has = false;
-                float firstX = 0f, lastX = 0f, lastY = 0f;
-                int color = 0;
-                int points = 0;
-                float prevT = -1f;
-                for (int i = 0; i < count; i++) {
-                    Sample s = samples.get(i);
-                    if (s.phase != phase) continue;
-                    if (s.t < xMin - 0.3f) continue;
-                    if (prevT >= 0f && s.t < prevT) continue; // keep x monotonic
-                    float x = plotL + (s.t - xMin) / span * plotW;
-                    if (x < plotL) x = plotL;
-                    if (x > plotR) x = plotR;
-                    float y = plotB - Math.max(0f, Math.min(1f, s.mbps / yMax)) * plotH;
-                    if (!has) {
-                        linePath.moveTo(x, y);
-                        fillPath.moveTo(x, plotB);
-                        fillPath.lineTo(x, y);
-                        firstX = x;
-                        has = true;
-                    } else {
-                        linePath.lineTo(x, y);
-                        fillPath.lineTo(x, y);
-                    }
-                    lastX = x;
-                    lastY = y;
-                    color = s.color;
-                    points++;
-                    prevT = s.t;
+            linePath.reset();
+            fillPath.reset();
+            boolean has = false;
+            float lastX = 0f, lastY = 0f;
+            int points = 0;
+            float prevT = -1f;
+            for (int i = 0; i < count; i++) {
+                Sample s = samples.get(i);
+                if (s.t < xMin - 0.3f) continue;
+                if (prevT >= 0f && s.t < prevT) continue; // keep x monotonic
+                float x = plotL + (s.t - xMin) / span * plotW;
+                if (x < plotL) x = plotL;
+                if (x > plotR) x = plotR;
+                float y = plotB - Math.max(0f, Math.min(1f, s.mbps / yMax)) * plotH;
+                if (!has) {
+                    linePath.moveTo(x, y);
+                    fillPath.moveTo(x, plotB);
+                    fillPath.lineTo(x, y);
+                    has = true;
+                } else {
+                    linePath.lineTo(x, y);
+                    fillPath.lineTo(x, y);
                 }
-                if (!has) continue;
-
+                lastX = x;
+                lastY = y;
+                points++;
+                prevT = s.t;
+            }
+            if (has) {
+                int color = seriesColor;
                 // soft gradient area under the line
                 fillPath.lineTo(lastX, plotB);
                 fillPath.close();
@@ -265,36 +267,28 @@ public class GraphView extends View {
                     canvas.drawPath(linePath, linePaint);
                 }
 
-                // glowing head dot: pulses while this phase is live, solid once finished
-                boolean livePhase = active && phase == currentPhase();
+                // glowing head dot: pulses while live, solid once finished
                 float pulse = 0.5f + 0.5f * (float) Math.sin(nowNs / 1e9 * 5.5);
-                if (active && livePhase) {
+                if (active) {
                     dotPaint.setColor(withAlpha(color, (int) (45 + 65 * pulse)));
-                    canvas.drawCircle(lastX, lastY, dp(8.5f + 3.5f * pulse), dotPaint);
+                    canvas.drawCircle(lastX, lastY, dp(10f + 4f * pulse), dotPaint);
                 }
                 dotPaint.setColor(color);
-                canvas.drawCircle(lastX, lastY, dp(3.0f), dotPaint);
+                canvas.drawCircle(lastX, lastY, dp(3.6f), dotPaint);
                 dotPaint.setColor(0xFFFFFFFF);
-                canvas.drawCircle(lastX, lastY, dp(1.2f), dotPaint);
+                canvas.drawCircle(lastX, lastY, dp(1.5f), dotPaint);
             }
         }
 
         // --- time labels ---
         labelPaint.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText(fmtSec(xMin), plotL, h - dp(3.5f), labelPaint);
+        canvas.drawText(fmtSec(xMin), plotL, h - dp(4f), labelPaint);
         labelPaint.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText(fmtSec((xMin + xMax) / 2f), (plotL + plotR) / 2f, h - dp(3.5f), labelPaint);
+        canvas.drawText(fmtSec((xMin + xMax) / 2f), (plotL + plotR) / 2f, h - dp(4f), labelPaint);
         labelPaint.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText(fmtSec(xMax), plotR, h - dp(3.5f), labelPaint);
+        canvas.drawText(fmtSec(xMax), plotR, h - dp(4f), labelPaint);
 
         if (active) postInvalidateOnAnimation();
-    }
-
-    private int currentPhase() {
-        synchronized (samples) {
-            if (!samples.isEmpty()) return samples.get(samples.size() - 1).phase;
-        }
-        return PHASE_DOWN;
     }
 
     private static String fmtSec(float s) {

@@ -3,13 +3,12 @@
 A native Android speed test for mobile and Wi‑Fi networks. Built as a single-activity Java app with zero third-party dependencies — the APK is only ~50 KB.
 
 - **App name:** LYL SpeedTest
-- **Version:** 1.5 (versionCode 6)
+- **Version:** 1.6 (versionCode 7)
 - **Min Android:** 11 (API 30) · **Target:** Android 16 (API 36)
 
 ## Features
 
-- **Live speed dial** — animated gradient gauge on a logarithmic scale that widens for fast links: 0–100 Mbps, then 0–1 Gbps, then 0–10 Gbps as readings pass the current full scale. Values from 1000 Mbps are shown in Gbps. The arc eases toward each reading; a comet circles the track while the first value of a phase is pending.
-- **Live throughput graph** — scrolling 12 s chart under the dial: green download trace, purple upload trace, gradient fill, pulsing live dot, auto-scaled axis (labelled in Mbps, switching to Gbps from 1000 Mbps). Drawn in memory only.
+- **Live throughput graphs** — two large, separate charts in the main card: **download on top** (green) and **upload below** (purple). Each graph has its own timeline and auto-scaled y-axis (labelled in Mbps, switching to Gbps from 1000 Mbps), gradient fill, pulsing live dot, and a live numeric read-out in its header (also switching to Gbps from 1000 Mbps). The download chart runs during the download phase and the upload chart during the upload phase; each freezes at the end of its phase and then shows the whole phase. Drawn in memory only.
 - **Connection mode detection** — header pill shows the active network: `MOBILE DATA`, `WI-FI`, `HOTSPOT`, `ETHERNET`, `VPN` or `OFFLINE`. The connection card adapts to the mode:
   - **Mobile data** — operator, network type (LTE / 5G NR / …), RSRP, RSRQ, SNR/band chips, bars, data SIM.
   - **Wi‑Fi** — SSID, Wi‑Fi generation (Wi‑Fi 4/5/6/7), RSSI, band (2.4 / 5 / 6 GHz) and link speed.
@@ -97,7 +96,7 @@ The detail line always reflects what limits the connection: very limited upload,
 | Upload data budget | 8 MB base → rate × 2 s window → 250 MB ceiling |
 | Parallel streams | 4 download; 1 upload below 100 Mbps download, 4 upload from 100 Mbps |
 | Loaded-latency probes | 1 KB every ~150 ms during download and upload |
-| Live graph window | 12 s, ~5 samples/s during download |
+| Live graphs | Two separate charts (download, upload); 8 s scrolling window, ~5 samples/s, whole phase shown when finished |
 | Typical duration | ~8–15 s |
 
 ### Adaptive data budget
@@ -160,8 +159,7 @@ If Location/Phone permissions are denied, the app still works; the signal chips 
 ```
 AndroidManifest.xml
 MainActivity.java     test engine, bufferbloat probes, verdict, network/signal info, programmatic UI
-GaugeView.java        animated Canvas speed dial
-GraphView.java        live throughput chart
+GraphView.java        live throughput chart (one instance for download, one for upload)
 TetherMonitor.java    hotspot/tether detection via TetheringManager (Android 16+ only)
 res/                  launcher icon and theme resources
 build.ps1             aapt2 + javac + d8 + zipalign + apksigner build script
